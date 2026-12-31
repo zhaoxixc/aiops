@@ -1,0 +1,7 @@
+# 统一文本换行：大部分源码/测试为 LF；文档与 PowerShell 脚本为 CRLF（与测试编码断言保持一致）
+* text=auto eol=lf
+*.md text eol=crlf
+*.ps1 text eol=crlf
+app/llm.py text eol=crlf
+tests/tools_test.py text eol=crlf
+tools/build_native.py text eol=crlf

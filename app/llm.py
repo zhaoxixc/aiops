@@ -1,0 +1,741 @@
+﻿"""OpenAI 兼容的 Chat Completions 客户端（标准库实现，支持 function calling 与 SSE 流式输出）。"""
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+
+from . import DEFAULT_USER_AGENT
+from .secret import redact_text
+from .state import hydrate_history_images
+
+MAX_TRANSIENT_RETRIES = 2
+
+
+class LLMError(RuntimeError):
+    def __init__(self, message: str, kind: str = "error", retryable: bool = False, status_code: int = 0):
+        super().__init__(redact_text(message))
+        self.kind = kind
+        self.retryable = bool(retryable)
+        self.status_code = int(status_code or 0)
+
+
+class LLMCancelled(Exception):
+    """用户点击「停止生成」时抛出；partial 为已生成的部分回答。"""
+
+    def __init__(self, partial: dict | None = None):
+        super().__init__("已停止生成")
+        self.partial = partial or {"role": "assistant", "content": ""}
+
+
+def normalize_endpoint(base_url: str) -> str:
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        raise LLMError("尚未配置模型接口地址（base_url），请点击左下角「模型设置」填写。", "config")
+    if base.endswith("/chat/completions"):
+        return base
+    return base + "/chat/completions"
+
+
+def _is_transient_status(code: int) -> bool:
+    return int(code or 0) in (408, 409, 425, 429, 500, 502, 503, 504)
+
+
+def _classify_http(code: int, detail: str = "") -> tuple[str, str, bool]:
+    """返回 (kind, friendly_prefix, retryable)。"""
+    code = int(code or 0)
+    low = (detail or "").lower()
+    if code in (401, 403):
+        return "auth", "模型接口鉴权失败（请检查 API Key 是否正确或是否有权限）", False
+    if code == 404:
+        return "not_found", "模型或接口地址不存在（请检查模型名称与 Base URL）", False
+    if code == 429:
+        return "rate_limit", "模型接口请求过于频繁或额度不足", True
+    if code in (402,):
+        return "quota", "模型接口额度不足或需要付费", False
+    if code in (408, 504):
+        return "timeout", "模型接口响应超时", True
+    if code >= 500:
+        return "server", "模型服务暂时不可用", True
+    if code in (400, 422):
+        return "bad_request", "模型接口拒绝了请求参数", False
+    return "http", f"模型接口返回错误（HTTP {code}）", _is_transient_status(code)
+
+
+def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
+    """指数退避：0.6s → 1.5s；429 且带 Retry-After 时尊重服务端建议（上限 5s）。"""
+    delay = 0.6 if attempt <= 0 else 1.5
+    try:
+        headers = getattr(exc, "headers", None) if exc is not None else None
+        if headers is not None:
+            raw = headers.get("Retry-After") or headers.get("retry-after")
+            if raw:
+                parsed = float(str(raw).strip())
+                delay = max(delay, min(5.0, parsed))
+    except Exception:  # noqa: BLE001
+        pass
+    return delay
+
+
+def _sleep_cancelable(seconds: float, cancel_check=None) -> None:
+    end = time.time() + max(0.0, seconds)
+    while True:
+        if cancel_check is not None and cancel_check():
+            raise LLMCancelled()
+        remaining = end - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.08, remaining))
+
+
+def _partial_stream_message(content_parts: list[str], reasoning_parts: list[str]) -> dict:
+    msg: dict = {"role": "assistant", "content": "".join(content_parts)}
+    if reasoning_parts:
+        msg["reasoning_content"] = "".join(reasoning_parts)
+    return msg
+
+
+def user_agent_from_cfg(cfg: dict) -> str:
+    """取配置里的 User-Agent（空/未配置时为默认值，避免显示 Python-urllib）。"""
+    llm = cfg.get("llm") if isinstance(cfg, dict) and isinstance(cfg.get("llm"), dict) else (cfg or {})
+    ua = str((llm or {}).get("user_agent") or "").strip()
+    if not ua:
+        return DEFAULT_USER_AGENT
+    # HTTP 头不能含换行/控制字符
+    return "".join(ch for ch in ua if ch >= " " and ch != "\x7f")[:200] or DEFAULT_USER_AGENT
+
+
+def _clean_session_id(session_id: str) -> str:
+    """规整会话标识（prompt_cache_key 与 X-Session-Id 共用同一个值），去掉空白/控制字符并限制 64 字符。"""
+    s = str(session_id or "").strip()
+    if not s:
+        return ""
+    return "".join(ch for ch in s if 32 <= ord(ch) < 127)[:64].strip()
+
+
+def _headers(api_key: str, stream: bool = False, user_agent: str = "", session_id: str = "") -> dict:
+    headers = {"Content-Type": "application/json",
+               "Accept": "text/event-stream, application/json" if stream else "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if user_agent:
+        headers["User-Agent"] = user_agent
+    sid = _clean_session_id(session_id)
+    if sid:
+        # 会话保持（渠道亲和性）标识：new-api 的会话规则可直接从该请求头提取
+        headers["X-Session-Id"] = sid
+    return headers
+
+
+# ---------------------------------------------------------------- 上下文估算与裁剪
+def estimate_tokens(text: str) -> int:
+    """粗略估算文本 token 数（用于最大上下文保护）：ASCII 约 3.6 字符/token，中文等非 ASCII 约 1.1 字符/token。"""
+    s = str(text or "")
+    if not s:
+        return 0
+    ascii_n = sum(1 for ch in s if ord(ch) < 128)
+    other_n = len(s) - ascii_n
+    return int(ascii_n / 3.6) + int(other_n * 1.1)
+
+
+def estimate_message_tokens(msg: dict) -> int:
+    """估算一条 chat message 的 token 数（含 tool_calls / 图片占位估算）。"""
+    if not isinstance(msg, dict):
+        return 0
+    total = 8
+    content = msg.get("content")
+    if isinstance(content, str):
+        total += estimate_tokens(content)
+    elif isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            ptype = str(part.get("type") or "")
+            if ptype in ("image_url", "image", "input_image"):
+                total += 800  # 图片按约 800 tokens 估算
+            elif ptype == "text":
+                total += estimate_tokens(str(part.get("text") or ""))
+            else:
+                try:
+                    total += estimate_tokens(json.dumps(part, ensure_ascii=False))
+                except Exception:  # noqa: BLE001
+                    total += 20
+    tcs = msg.get("tool_calls")
+    if tcs:
+        try:
+            total += estimate_tokens(json.dumps(tcs, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            total += 100
+    for key in ("name", "tool_call_id"):
+        v = msg.get(key)
+        if isinstance(v, str) and v:
+            total += estimate_tokens(v)
+    return total
+
+
+def _suffix_blocks(idxs: list[int], messages: list) -> list[list[int]]:
+    """把一轮对话中「assistant tool_calls + 其后所有 tool 结果」视为不可拆分的块。"""
+    blocks: list[list[int]] = []
+    j = 0
+    while j < len(idxs):
+        idx = idxs[j]
+        m = messages[idx] if 0 <= idx < len(messages) else {}
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls"):
+            block = [idx]
+            j += 1
+            while j < len(idxs):
+                nxt = messages[idxs[j]] if 0 <= idxs[j] < len(messages) else {}
+                if isinstance(nxt, dict) and nxt.get("role") == "tool":
+                    block.append(idxs[j])
+                    j += 1
+                else:
+                    break
+            blocks.append(block)
+        else:
+            blocks.append([idx])
+            j += 1
+    return blocks
+
+
+def trim_messages_to_context(messages: list, context_window: int, max_tokens: int = 0) -> list:
+    """按「最大上下文」预算裁剪最早的对话轮次，避免请求超出模型上下文窗口。
+
+    - 始终保留开头的 system 提示与最后一轮用户对话（含当前问题）；
+    - 以 user 消息为界整轮丢弃最早的对话，不拆散 assistant tool_calls 与其 tool 结果；
+    - 最后一轮仍超出预算时，保留该轮 user 消息并从最早的「工具调用块」开始丢弃（保留最近的内容）；
+    - context_window <= 0 或未超预算时原样返回。
+    """
+    if not isinstance(messages, list) or not messages or context_window <= 0:
+        return messages
+    try:
+        cw = int(context_window)
+    except (TypeError, ValueError):
+        return messages
+    try:
+        reserve = max(0, int(max_tokens or 0))
+    except (TypeError, ValueError):
+        reserve = 0
+    # 给输出预留空间，但最多占上下文的一半，避免小上下文时输入预算变成 0
+    reserve = min(reserve, cw // 2)
+    budget = max(1, cw - reserve)
+    costs = [estimate_message_tokens(m) for m in messages]
+    if sum(costs) <= budget:
+        return messages
+
+    head_end = 0
+    while head_end < len(messages) and isinstance(messages[head_end], dict) \
+            and messages[head_end].get("role") == "system":
+        head_end += 1
+    head_idxs = list(range(0, head_end))
+
+    groups: list[list[int]] = []
+    for idx in range(head_end, len(messages)):
+        m = messages[idx]
+        is_user = isinstance(m, dict) and m.get("role") == "user"
+        if is_user or not groups:
+            groups.append([idx])
+        else:
+            groups[-1].append(idx)
+
+    def group_cost(g: list[int]) -> int:
+        return sum(costs[i] for i in g)
+
+    head_cost = group_cost(head_idxs)
+    kept = list(groups)
+    while len(kept) > 1 and head_cost + sum(group_cost(g) for g in kept) > budget:
+        kept.pop(0)
+
+    # 最后一轮仍超出预算：保留该轮第一条 user 消息 + 最近的若干消息/工具调用块
+    if kept and head_cost + sum(group_cost(g) for g in kept) > budget:
+        last = kept[-1]
+        if last and isinstance(messages[last[0]], dict) and messages[last[0]].get("role") == "user":
+            fixed = [last[0]]
+            prev_cost = head_cost + sum(group_cost(g) for g in kept[:-1]) + costs[last[0]]
+            blocks = _suffix_blocks(last[1:], messages)
+            picked: list[list[int]] = []
+            used = prev_cost
+            for block in reversed(blocks):
+                bc = group_cost(block)
+                if picked and used + bc > budget:
+                    break
+                picked.append(block)
+                used += bc
+            picked.reverse()
+            tail = [i for block in picked for i in block]
+            kept[-1] = fixed + tail
+
+    out_idxs = head_idxs + [i for g in kept for i in g]
+    if out_idxs == list(range(len(messages))):
+        return messages
+    return [messages[i] for i in out_idxs]
+
+
+def _is_reasoning_effort_error(detail: str) -> bool:
+    """判断 HTTP 400 是否是网关/模型不支持 reasoning_effort 参数（用于自动去掉该参数重试）。"""
+    low = (detail or "").lower()
+    if "reasoning_effort" in low or "reasoning effort" in low or "reasoning_effort" in low.replace("-", "_"):
+        return True
+    if "reasoning" in low and any(k in low for k in (
+            "unsupported", "not support", "not supported", "unknown", "unrecognized", "unexpected",
+            "extra", "invalid", "validation", "literal_error", "not allowed", "not permitted")):
+        return True
+    return False
+
+
+def _is_prompt_cache_key_error(detail: str) -> bool:
+    """判断 HTTP 400/422 是否因为网关/模型不认识 prompt_cache_key 字段（用于自动去掉该字段重试）。"""
+    low = (detail or "").lower()
+    return "prompt_cache_key" in low or "prompt cache key" in low
+
+
+def _drop_unsupported_session_fields(code: int, payload: dict, detail: str) -> bool:
+    """网关/模型不认识会话相关可选字段（prompt_cache_key / metadata / user）时自动去掉对应字段重试。
+
+    返回是否有字段被移除（HTTP 400/422 才处理），不影响其他 OpenAI 兼容服务。
+    """
+    if code not in (400, 422):
+        return False
+    low = (detail or "").lower()
+    changed = False
+    if payload.get("prompt_cache_key") and _is_prompt_cache_key_error(detail):
+        payload.pop("prompt_cache_key", None)
+        changed = True
+    if isinstance(payload.get("metadata"), dict) and "metadata" in low:
+        payload.pop("metadata", None)
+        changed = True
+    # 只在明确提到 user 字段（不是 username / user_id）时移除，避免误伤无关的“user”报错
+    if payload.get("user") and re.search(r"(?<![a-z0-9_])user(?![a-z0-9_])", low):
+        payload.pop("user", None)
+        changed = True
+    return changed
+
+
+def _build_payload(cfg: dict, messages: list, tools: list | None = None,
+                   timeout: float | None = None, max_tokens: int | None = None,
+                   stream: bool = False, session_id: str = "") -> tuple[str, dict, float]:
+    llm = cfg.get("llm") or {}
+    url = normalize_endpoint(llm.get("base_url", ""))
+    model = (llm.get("model") or "").strip()
+    if not model:
+        raise LLMError("尚未配置模型名称（model），请在「模型设置」中填写。")
+    timeout = float(timeout or llm.get("timeout") or 120)
+    out_messages = messages
+    try:
+        context_window = int(llm.get("context_window") or 0)
+    except (TypeError, ValueError):
+        context_window = 0
+    out_max_tokens = int(max_tokens or llm.get("max_tokens") or 2048)
+    if context_window > 0:
+        out_messages = trim_messages_to_context(messages, context_window, out_max_tokens)
+    out_messages = hydrate_history_images(out_messages)
+    payload = {
+        "model": model,
+        "messages": out_messages,
+        "temperature": float(llm.get("temperature", 0.2)),
+        "max_tokens": out_max_tokens,
+        "stream": bool(stream),
+    }
+    sid = _clean_session_id(session_id)
+    if sid:
+        # 同一对话内保持不变的会话标识：网关据此做渠道亲和（会话保持），并提升上游前缀缓存命中率。
+        # 同时覆盖常见会话规则的 Key 来源：prompt_cache_key、OpenAI user、metadata.user_id/session_id。
+        payload["prompt_cache_key"] = sid
+        payload["user"] = sid
+        payload["metadata"] = {"user_id": sid, "session_id": sid, "conversation_id": sid}
+    effort = str(llm.get("reasoning_effort") or "").strip().lower()
+    if effort:
+        payload["reasoning_effort"] = effort
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+    return url, payload, timeout
+
+
+def _error_detail_text(exc: urllib.error.HTTPError) -> str:
+    try:
+        body = exc.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        body = ""
+    detail = body
+    try:
+        obj = json.loads(body)
+        err = obj.get("error")
+        if isinstance(err, dict):
+            detail = err.get("message") or body
+        elif isinstance(err, str):
+            detail = err
+    except Exception:  # noqa: BLE001
+        pass
+    return (detail or "").strip().replace("\n", " ")[:500]
+
+
+def _http_llm_error(exc: urllib.error.HTTPError, url: str, detail: str | None = None) -> LLMError:
+    if detail is None:
+        detail = _error_detail_text(exc)
+    detail = (detail or "").strip().replace("\n", " ")[:300]
+    kind, prefix, retryable = _classify_http(exc.code, detail)
+    message = f"{prefix}（HTTP {exc.code}）：{detail or exc.reason}（{url}）"
+    return LLMError(message, kind, retryable, exc.code)
+
+
+def chat_completion(cfg: dict, messages: list, tools: list | None = None,
+                    timeout: float | None = None, max_tokens: int | None = None,
+                    session_id: str = "", cancel_check=None) -> dict:
+    """调用 /chat/completions（非流式），返回 assistant message dict（含 content / tool_calls）。
+
+    session_id 非空时：请求体带 prompt_cache_key / user / metadata 会话信息、请求头带 X-Session-Id
+    （同一会话保持渠道亲和）。网关/模型不认识这些可选字段（HTTP 400/422）时自动去掉对应字段重试，
+    不影响其他 OpenAI 兼容服务。对 429/5xx/超时自动做有限次指数退避重试；cancel_check 可中断。
+    """
+    llm = cfg.get("llm") or {}
+    sid = _clean_session_id(session_id)
+    url, payload, timeout = _build_payload(cfg, messages, tools, timeout, max_tokens, stream=False, session_id=sid)
+    hdrs = _headers(llm.get("api_key", ""), user_agent=user_agent_from_cfg(cfg), session_id=sid)
+    raw = ""
+    transient_retries = 0
+    param_retries = 0
+    while True:
+        if cancel_check is not None and cancel_check():
+            raise LLMCancelled()
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as exc:
+            detail = _error_detail_text(exc)
+            low = detail.lower()
+            changed = False
+            if exc.code == 400 and payload.get("reasoning_effort") and _is_reasoning_effort_error(detail):
+                payload.pop("reasoning_effort", None)
+                changed = True
+            if exc.code == 400 and tools and "tool_choice" in low and "tool_choice" in payload:
+                payload.pop("tool_choice", None)
+                changed = True
+            if _drop_unsupported_session_fields(exc.code, payload, detail):
+                changed = True
+            if changed and param_retries < 5:
+                param_retries += 1
+                continue
+            if not changed and _is_transient_status(exc.code) and transient_retries < MAX_TRANSIENT_RETRIES:
+                delay = _retry_delay(transient_retries, exc)
+                transient_retries += 1
+                _sleep_cancelable(delay, cancel_check)
+                continue
+            raise _http_llm_error(exc, url, detail) from None
+        except LLMCancelled:
+            raise
+        except urllib.error.URLError as exc:
+            reason = str(exc.reason)
+            is_timeout = isinstance(exc.reason, TimeoutError) or "timed out" in reason.lower()
+            if is_timeout and transient_retries < MAX_TRANSIENT_RETRIES:
+                delay = _retry_delay(transient_retries)
+                transient_retries += 1
+                _sleep_cancelable(delay, cancel_check)
+                continue
+            raise LLMError(f"无法连接模型接口：{reason}（{url}）",
+                           "timeout" if is_timeout else "network", is_timeout) from None
+        except TimeoutError:
+            if transient_retries < MAX_TRANSIENT_RETRIES:
+                delay = _retry_delay(transient_retries)
+                transient_retries += 1
+                _sleep_cancelable(delay, cancel_check)
+                continue
+            raise LLMError(f"模型接口超时（>{timeout:.0f}s）：{url}", "timeout", True) from None
+        except Exception as exc:  # noqa: BLE001
+            raise LLMError(f"调用模型接口失败：{exc}", "error") from None
+
+    try:
+        obj = json.loads(raw)
+        choice = obj["choices"][0]
+        message = choice["message"]
+    except Exception as exc:  # noqa: BLE001
+        raise LLMError(f"模型返回格式无法解析：{exc}；原始内容前 300 字：{raw[:300]}", "protocol") from None
+    if not isinstance(message, dict):
+        raise LLMError("模型返回的 message 字段无效。", "protocol")
+    if isinstance(choice, dict) and choice.get("finish_reason"):
+        message = dict(message)
+        message["finish_reason"] = str(choice["finish_reason"])
+    return message
+
+
+def chat_completion_stream(cfg: dict, messages: list, tools: list | None = None,
+                           timeout: float | None = None, max_tokens: int | None = None,
+                           session_id: str = "", cancel_check=None):
+    """流式调用 /chat/completions（SSE），逐段产出事件：
+
+      {"type": "reasoning", "text": "..."}   推理/思考过程增量（推理模型才有）
+      {"type": "delta", "text": "..."}       正文增量
+      {"type": "done", "message": {...}}     汇总后的完整 assistant 消息（含 content / tool_calls）
+
+    session_id 非空时：请求体带 prompt_cache_key / user / metadata 会话信息、请求头带 X-Session-Id
+    （同一会话保持渠道亲和）。
+    网关忽略 stream=true 返回整段 JSON、或不支持 tool_choice / stream / 可选会话字段时自动兼容降级；
+    429/5xx/超时自动有限次退避重试；cancel_check 返回 True 时抛出 LLMCancelled（携带已生成部分内容）。
+    出错抛出 LLMError（带 kind / retryable / status_code）。
+    """
+    sid = _clean_session_id(session_id)
+    url, payload, timeout = _build_payload(cfg, messages, tools, timeout, max_tokens, stream=True, session_id=sid)
+    api_key = (cfg.get("llm") or {}).get("api_key", "")
+    hdrs = _headers(api_key, stream=True, user_agent=user_agent_from_cfg(cfg), session_id=sid)
+
+    def open_stream():
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+
+    def partial_message() -> dict:
+        return _partial_stream_message(content_parts, reasoning_parts)
+
+    def check_cancel() -> None:
+        if cancel_check is not None and cancel_check():
+            raise LLMCancelled(partial_message())
+
+    resp = None
+    transient_retries = 0
+    param_retries = 0
+    while True:
+        check_cancel()
+        try:
+            resp = open_stream()
+            break
+        except urllib.error.HTTPError as exc:
+            detail = _error_detail_text(exc)
+            low = detail.lower()
+            changed = False
+            if exc.code == 400 and payload.get("reasoning_effort") and _is_reasoning_effort_error(detail):
+                payload.pop("reasoning_effort", None)
+                changed = True
+            if exc.code == 400 and tools and "tool_choice" in low and "tool_choice" in payload:
+                payload.pop("tool_choice", None)
+                changed = True
+            if _drop_unsupported_session_fields(exc.code, payload, detail):
+                changed = True
+            if changed and param_retries < 5:
+                param_retries += 1
+                continue
+            if not changed and _is_transient_status(exc.code) and transient_retries < MAX_TRANSIENT_RETRIES:
+                delay = _retry_delay(transient_retries, exc)
+                transient_retries += 1
+                _sleep_cancelable(delay, cancel_check)
+                continue
+            if not changed and exc.code == 400 and "stream" in low:
+                # 极少数推理服务不支持流式：自动降级为整段返回
+                fallback_cfg = cfg
+                if "reasoning_effort" not in payload and str((cfg.get("llm") or {}).get("reasoning_effort") or ""):
+                    c2 = dict(cfg)
+                    l2 = dict(cfg.get("llm") or {})
+                    l2.pop("reasoning_effort", None)
+                    c2["llm"] = l2
+                    fallback_cfg = c2
+                msg = chat_completion(fallback_cfg, messages, tools=tools, timeout=timeout, max_tokens=max_tokens,
+                                      session_id=sid, cancel_check=cancel_check)
+                reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+                if reasoning:
+                    yield {"type": "reasoning", "text": reasoning}
+                content = msg.get("content") or ""
+                if content:
+                    yield {"type": "delta", "text": content}
+                yield {"type": "done", "message": msg}
+                return
+            raise _http_llm_error(exc, url, detail) from None
+        except LLMCancelled:
+            raise
+        except urllib.error.URLError as exc:
+            reason = str(exc.reason)
+            is_timeout = isinstance(exc.reason, TimeoutError) or "timed out" in reason.lower()
+            if is_timeout and transient_retries < MAX_TRANSIENT_RETRIES:
+                delay = _retry_delay(transient_retries)
+                transient_retries += 1
+                _sleep_cancelable(delay, cancel_check)
+                continue
+            raise LLMError(f"无法连接模型接口：{reason}（{url}）",
+                           "timeout" if is_timeout else "network", is_timeout) from None
+        except TimeoutError:
+            if transient_retries < MAX_TRANSIENT_RETRIES:
+                delay = _retry_delay(transient_retries)
+                transient_retries += 1
+                _sleep_cancelable(delay, cancel_check)
+                continue
+            raise LLMError(f"模型接口超时（>{timeout:.0f}s）：{url}", "timeout", True) from None
+        except Exception as exc:  # noqa: BLE001
+            raise LLMError(f"无法连接模型接口：{exc}（{url}）", "network") from None
+
+    if resp is None:
+        raise LLMError("模型接口未返回响应", "network")
+
+    tool_calls: dict[int, dict] = {}
+    got_any = False
+    finish_reason = ""
+
+    def emit_full_message(msg: dict):
+        reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+        if reasoning:
+            yield {"type": "reasoning", "text": reasoning}
+        content = msg.get("content") or ""
+        if isinstance(content, list):
+            content = "".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+        if content:
+            yield {"type": "delta", "text": content}
+        yield {"type": "done", "message": msg}
+
+    try:
+        with resp:
+            check_cancel()
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "json" in ctype and "event-stream" not in ctype:
+                raw = resp.read().decode("utf-8", "replace")
+                check_cancel()
+                try:
+                    obj = json.loads(raw)
+                    choice = obj["choices"][0]
+                    msg = choice["message"]
+                except Exception as exc:  # noqa: BLE001
+                    raise LLMError(f"模型返回格式无法解析：{exc}；原始内容前 300 字：{raw[:300]}", "protocol") from None
+                if not isinstance(msg, dict):
+                    raise LLMError("模型返回的 message 字段无效。", "protocol")
+                if isinstance(choice, dict) and choice.get("finish_reason"):
+                    msg = dict(msg)
+                    msg["finish_reason"] = str(choice["finish_reason"])
+                for ev in emit_full_message(msg):
+                    yield ev
+                return
+
+            for raw_line in resp:
+                check_cancel()
+                line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+                if not line or line.startswith(":") or not line.startswith("data:"):
+                    continue
+                payload_str = line[5:].strip()
+                if not payload_str:
+                    continue
+                if payload_str == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(payload_str)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("error"):
+                    err = obj["error"]
+                    emsg = err.get("message") if isinstance(err, dict) else str(err)
+                    raise LLMError(f"模型流式返回错误：{emsg}", "server", True)
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                ch = choices[0] if isinstance(choices[0], dict) else {}
+                fr = ch.get("finish_reason")
+                if isinstance(fr, str) and fr:
+                    finish_reason = fr
+                delta = ch.get("delta")
+                if not isinstance(delta, dict):
+                    delta = ch.get("message") if isinstance(ch.get("message"), dict) else {}
+                got_any = True
+
+                r = delta.get("reasoning_content")
+                if not r:
+                    r = delta.get("reasoning")
+                if isinstance(r, str) and r:
+                    reasoning_parts.append(r)
+                    yield {"type": "reasoning", "text": r}
+
+                c = delta.get("content")
+                if isinstance(c, list):
+                    c = "".join(str(p.get("text") or "") for p in c if isinstance(p, dict))
+                if isinstance(c, str) and c:
+                    content_parts.append(c)
+                    yield {"type": "delta", "text": c}
+
+                tcs = delta.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        idx = tc.get("index")
+                        if not isinstance(idx, int):
+                            idx = len(tool_calls)
+                        slot = tool_calls.get(idx)
+                        if slot is None:
+                            slot = {"id": "", "type": "function",
+                                    "function": {"name": "", "arguments": ""}}
+                            tool_calls[idx] = slot
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        if tc.get("type"):
+                            slot["type"] = str(tc["type"])
+                        fn = tc.get("function")
+                        if isinstance(fn, dict):
+                            nm = fn.get("name")
+                            if isinstance(nm, str) and nm:
+                                cur = slot["function"]["name"]
+                                if not cur:
+                                    slot["function"]["name"] = nm
+                                elif nm != cur and not cur.endswith(nm):
+                                    slot["function"]["name"] = cur + nm
+                            args = fn.get("arguments")
+                            if isinstance(args, str):
+                                slot["function"]["arguments"] += args
+                            elif args is not None:
+                                slot["function"]["arguments"] += json.dumps(args, ensure_ascii=False)
+    except LLMCancelled:
+        raise
+    except LLMError:
+        raise
+    except TimeoutError:
+        raise LLMError(f"模型接口超时（>{timeout:.0f}s）：{url}", "timeout", True) from None
+    except Exception as exc:  # noqa: BLE001
+        raise LLMError(f"读取模型流式响应失败：{exc}", "network", True) from None
+
+    calls = []
+    for idx in sorted(tool_calls):
+        tc = tool_calls[idx]
+        if not (tc.get("function") or {}).get("name"):
+            continue
+        if not tc.get("id"):
+            tc["id"] = f"call_{idx}"
+        calls.append(tc)
+    message: dict = {"role": "assistant", "content": "".join(content_parts)}
+    if reasoning_parts:
+        message["reasoning_content"] = "".join(reasoning_parts)
+    if calls:
+        message["tool_calls"] = calls
+    if finish_reason:
+        message["finish_reason"] = finish_reason
+    if not got_any and not message["content"] and not calls:
+        raise LLMError("模型未返回任何流式数据", "protocol")
+    yield {"type": "done", "message": message}
+
+
+def _http_error_text(exc: urllib.error.HTTPError, url: str, detail: str | None = None) -> str:
+    if detail is None:
+        detail = _error_detail_text(exc)
+    detail = (detail or "").strip().replace("\n", " ")[:300]
+    kind, prefix, _retryable = _classify_http(exc.code, detail)
+    return redact_text(f"{prefix}（HTTP {exc.code}）：{detail or exc.reason}（{url}）")
+
+
+def test_connection(cfg: dict, session_id: str = "") -> str:
+    """发送一条极小请求验证连通性，成功返回模型回复文本。
+
+    注意：推理模型（如 dsv41-flash）的思考过程也会消耗 max_tokens，
+    预算过小可能导致 content 为空，因此这里给到 256 并兼容 reasoning 字段。
+    session_id 默认不传（连通性测试不占用正式对话的会话亲和绑定）。
+    """
+    msg = chat_completion(
+        cfg,
+        [{"role": "user", "content": "请只回复两个字：正常"}],
+        tools=None, timeout=60, max_tokens=256, session_id=session_id,
+    )
+    content = str(msg.get("content") or "").strip()
+    if content:
+        return content[:80]
+    if msg.get("reasoning_content") or msg.get("reasoning"):
+        return "接口连通（推理模型已响应，未输出正文）"
+    return "接口连通（模型返回空正文）"

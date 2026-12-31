@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windows AI助手</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' rx='7' fill='%2307C160'/%3E%3Cg fill='%23fff'%3E%3Crect x='8' y='8' width='7.1' height='7.1' rx='0.6'/%3E%3Crect x='16.9' y='8' width='7.1' height='7.1' rx='0.6'/%3E%3Crect x='8' y='16.9' width='7.1' height='7.1' rx='0.6'/%3E%3Crect x='16.9' y='16.9' width='7.1' height='7.1' rx='0.6'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<!-- SVG 图标库 -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><path d="M22 12H2M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></symbol>
+  <symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><path d="M8 2l1.88 1.88M14.12 3.88L16 2M9 7.13v-1a3.003 3.003 0 1 1 6 0v1M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6zM12 20v-9M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M3 21c0-2.1 1.7-3.9 3.8-4M20.97 5c0 2.1-1.6 3.8-3.5 4M22 13h-4M17.2 17c2.1.1 3.8 1.9 3.8 4"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10"/></symbol>
+  <symbol id="i-port" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-service" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2.5"/><path d="M6.5 8.5L10.5 12L6.5 15.5M12.5 16h5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 5"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M4 15l8-8 6 6-8 8H6z"/><path d="M9 21h11"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5 4 4 0 0 0-4-4z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7" r="1"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+</svg>
+
+<div id="app" class="app">
+
+  <!-- ============ 左栏：设备与一键体检 ============ -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo"><svg class="ico"><use href="#i-tool"/></svg></div>
+      <div class="brand-copy">
+        <div class="brand-name">Windows AI助手</div>
+        <div class="brand-sub">AI 故障诊断 · 本机与远程协助</div>
+      </div>
+      <button class="ghost-btn sidebar-toggle" id="btnCollapseSidebar" title="收起设备面板" aria-label="收起设备面板">‹</button>
+    </div>
+
+    <div class="side-block">
+      <div class="side-head"><span>诊断设备</span><span class="side-count" id="deviceCount">1 台</span></div>
+      <div class="device-tools">
+        <div class="device-search-wrap">
+          <svg class="ico device-search-ico"><use href="#i-search"/></svg>
+          <input id="deviceSearch" class="device-search" type="text" placeholder="搜索名称 / IP / 主机名 / MAC" autocomplete="off" spellcheck="false" title="按设备名称、IP、主机名、备注、MAC 地址等搜索（多个关键字用空格分隔）">
+        </div>
+        <div class="device-group-row">
+          <select id="deviceGroupFilter" class="device-group-select" title="按分组筛选设备">
+            <option value="all">全部分组</option>
+          </select>
+          <button class="group-manage-btn" id="btnManageGroups" title="新建 / 重命名 / 删除设备分组">管理分组</button>
+        </div>
+      </div>
+      <div class="device-list" id="deviceList"></div>
+      <button class="connect-btn" id="btnConnectColleague" title="让对方运行协助脚本后，通过局域网直连对方电脑进行远程排障">
+        <svg class="ico"><use href="#i-plus"/></svg> 连接其他电脑
+      </button>
+    </div>
+
+    <div class="side-block grow">
+      <div class="side-head"><span>一键体检</span><span class="side-count">只读检查</span></div>
+      <div class="chips" id="checkFilters">
+        <button class="chip active" data-cat="全部">全部</button>
+        <button class="chip" data-cat="常用">常用</button>
+        <button class="chip" data-cat="系统">系统</button>
+      </div>
+      <div class="check-list" id="checkList"></div>
+    </div>
+
+    <div class="side-foot">
+      <div class="side-foot-row">
+        <button class="side-foot-btn" id="btnAgentScript" title="获取独立客户端或协助脚本包"><svg class="ico"><use href="#i-shield"/></svg> 获取客户端</button>
+        <button class="side-foot-btn" id="btnSettings"><svg class="ico"><use href="#i-gear"/></svg> 模型设置</button>
+      </div>
+      <div class="side-foot-row" style="margin-top:6px">
+        <button class="side-foot-btn" id="btnExit" title="退出 Windows AI助手（关闭本地服务）"><svg class="ico"><use href="#i-power"/></svg> 退出程序</button>
+        <button class="side-foot-btn" id="btnClearReport" title="清空累计的导出报告记录（保留当前对话、修改方案与操作记录）"><svg class="ico"><use href="#i-file"/></svg> 清理报告记录</button>
+      </div>
+      <div class="side-note"><svg class="ico"><use href="#i-shield"/></svg> 只读检查 · 执行前保存快照</div>
+    </div>
+  </aside>
+
+  <!-- ============ 中栏：AI诊断 / 命令行 ============ -->
+  <main class="main">
+    <header class="topbar">
+      <button class="ghost-btn" id="btnExpandSidebar" title="展开设备面板" aria-label="展开设备面板" hidden>☰</button>
+      <div class="top-device">
+        <span class="dot green" id="topDot"></span>
+        <strong id="topHost">本机</strong>
+        <span class="top-os muted" id="topOs"></span>
+        <span class="top-state hidden" id="topState"></span>
+      </div>
+      <div class="tabs" id="mainTabs">
+        <button class="tab active" data-tab="chat">AI诊断</button>
+        <button class="ghost-btn small tabs-action top-report" id="btnReport" title="导出排查报告（当前设备 / 全部设备）">导出报告</button>
+        <button class="ghost-btn small tabs-action" id="btnClear" title="开启新会话并清空当前对话（保留累计报告、方案与操作记录）">新会话</button>
+        <button class="tab" data-tab="cmd">命令行</button>
+        <button class="tab" data-tab="ssh" id="tabSsh" title="在主界面打开 SSH 终端（分组主机列表点击直接连接；支持 AI执行、导出与自动保存终端日志）">SSH 终端</button>
+      </div>
+      <div class="top-actions">
+        <div class="theme-picker" id="themePicker">
+          <button class="ghost-btn theme-btn" id="btnTheme" type="button" title="切换界面主题" aria-haspopup="menu" aria-expanded="false"><svg class="ico"><use href="#i-palette"/></svg><span id="themeLabel">默认</span></button>
+          <div class="theme-menu hidden" id="themeMenu" role="menu" aria-label="选择界面主题">
+            <div class="theme-menu-title">界面主题（含弹窗配色）</div>
+            <button type="button" role="menuitemradio" class="theme-item" data-theme="default" aria-checked="true"><span class="theme-swatch sw-default"></span><span class="theme-item-copy"><strong>默认主题</strong><em>浅灰绿 · 墨绿主色</em></span><b class="theme-check">✓</b></button>
+            <button type="button" role="menuitemradio" class="theme-item" data-theme="night" aria-checked="false"><span class="theme-swatch sw-night"></span><span class="theme-item-copy"><strong>黑夜主机</strong><em>深色界面 · 主机终端风格</em></span><b class="theme-check">✓</b></button>
+            <button type="button" role="menuitemradio" class="theme-item" data-theme="eye" aria-checked="false"><span class="theme-swatch sw-eye"></span><span class="theme-item-copy"><strong>护眼主题</strong><em>暖米色 · 低蓝光</em></span><b class="theme-check">✓</b></button>
+            <button type="button" role="menuitemradio" class="theme-item" data-theme="ink" aria-checked="false"><span class="theme-swatch sw-ink"></span><span class="theme-item-copy"><strong>墨水主题</strong><em>黑白墨水屏 · 笔记强制黑白</em></span><b class="theme-check">✓</b></button>
+          </div>
+        </div>
+        <div class="model-picker">
+          <button class="pill model-pill" id="modelPill" title="点击选择已添加的模型" aria-haspopup="listbox" aria-expanded="false">未配置模型</button>
+          <div class="model-menu hidden" id="modelMenu" role="listbox" aria-label="选择模型"></div>
+        </div>
+        <button class="ghost-btn top-notes" id="btnNotes" title="在主界面打开笔记（左侧目录树右键新建目录/笔记，Ctrl+S 保存）">笔记</button>
+        <button class="ghost-btn top-tools" id="btnQuickTools" title="在主界面打开常用工具（添加程序、文件或 CMD 命令快捷方式）">常用工具</button>
+        <button class="dark-btn" id="btnFixes" title="打开/收起右侧「修改确认与还原」">
+          <svg class="ico"><use href="#i-shield"/></svg><span class="bf-long">修改确认与还原</span><span class="bf-short">修改确认</span> <span class="badge amber" id="pendingBadge">0</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="panel chat-panel" id="panelChat">
+      <div class="feed" id="feed"></div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <div class="attach-strip hidden" id="attachStrip"></div>
+          <textarea id="input" rows="1" placeholder="描述电脑问题，或添加 / 粘贴（Ctrl+V）图片、文档…"></textarea>
+          <div class="composer-bar">
+            <label class="attach-btn" title="添加图片或文档（图片 ≤8MB，文档 ≤20MB，最多 4 个）"><svg class="ico"><use href="#i-file"/></svg> 添加文件
+              <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.bmp,.gif,.webp,.pdf,.docx,.xlsx,.pptx,.rtf,.txt,.text,.md,.markdown,.rst,.adoc,.tex,.nfo,.log,.csv,.tsv,.json,.jsonl,.ndjson,.xml,.xaml,.html,.htm,.yaml,.yml,.toml,.ini,.cfg,.conf,.properties,.env,.srt,.vtt,.reg,.inf,.bat,.cmd,.ps1,.psm1,.sh,.bash,.zsh,.py,.pyw,.js,.mjs,.cjs,.jsx,.ts,.tsx,.vue,.css,.scss,.less,.java,.kt,.kts,.c,.h,.cpp,.hpp,.cs,.go,.rs,.php,.rb,.pl,.lua,.r,.swift,.dart,.sql,.gradle,.groovy,.proto,.graphql,.gql,.diff,.patch,image/*" multiple hidden>
+            </label>
+            <span class="composer-note"><svg class="ico"><use href="#i-shield"/></svg> 只读检查 · 执行前保存快照</span>
+            <span class="spacer"></span>
+            <label class="hide-thinking"><input id="hideThinking" type="checkbox"> 隐藏思考</label>
+            <button class="send-btn" id="btnSend">开始排查 <svg class="ico"><use href="#i-arrow"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel cmd-panel hidden" id="panelCmd">
+      <div class="cmd-wrap">
+        <div class="cmd-title">手动命令行 <span class="muted">PowerShell · 高风险命令需确认 · 手动执行不保存执行前快照 · 执行中可取消 · ↑/↓ 翻阅历史命令</span></div>
+        <div class="cmd-target" id="cmdTargetHint">执行目标：本机</div>
+        <div class="cmd-row">
+          <span class="prompt">PS&gt;</span>
+          <input id="cmdInput" type="text" placeholder="输入命令后回车，例如：Get-Date / Get-NetIPConfiguration" autocomplete="off" spellcheck="false">
+          <label class="cmd-elevate" id="cmdElevateWrap" title="勾选后将弹出 UAC 以管理员身份执行"><input type="checkbox" id="cmdElevate"> 管理员</label>
+          <button class="ghost-btn hidden" id="cmdStop" type="button">停止</button>
+          <button class="dark-btn" id="cmdRun">执行</button>
+        </div>
+        <div class="cmd-tools">
+          <span class="muted cmd-tools-note">命令输出</span>
+          <span class="spacer"></span>
+          <button class="ghost-btn small" id="cmdCopy" type="button">复制输出</button>
+          <button class="ghost-btn small" id="cmdSave" type="button">保存输出</button>
+          <button class="ghost-btn small" id="cmdClear" type="button">清空输出</button>
+        </div>
+        <pre class="cmd-output" id="cmdOutput">（输出将显示在这里）</pre>
+      </div>
+    </section>
+    <!-- ============ 中栏：SSH 终端（v3.0.33 内嵌主界面页签；v3.0.36 移除「主机管理」左侧说明文字） ============ -->
+    <section class="panel ssh-panel hidden" id="panelSsh">
+      <div class="ssh-workspace" id="sshWorkspace">
+        <div class="ssh-head">
+          <div class="ssh-head-tools">
+            <button class="ghost-btn small ssh-side-toggle" id="btnSshToggleSide" type="button" title="收起左侧主机栏，让终端区域更大" aria-label="收起左侧主机栏" aria-expanded="true">☰</button>
+            <button class="ghost-btn small" id="btnSshHosts" type="button" title="管理预设主机，点击即可连接">主机管理</button>
+            <button class="ghost-btn small" id="btnSshSettings" type="button" title="SSH 终端设置">设置</button>
+          </div>
+        </div>
+        <div class="ssh-body">
+          <aside class="ssh-side">
+            <div class="ssh-host-tree" id="sshHostTree" tabindex="0" aria-label="SSH 主机列表"></div>
+          </aside>
+          <section class="ssh-main">
+            <div class="ssh-toolbar">
+              <span class="ssh-dot" id="sshDot"></span>
+              <span class="ssh-status" id="sshStatus">未连接</span>
+              <div class="ssh-tools">
+                <button class="ghost-btn small" id="btnSshUpload" type="button" title="上传本地文件到 SSH 主机" disabled>上传</button>
+                <button class="ghost-btn small" id="btnSshDownload" type="button" title="从 SSH 主机下载文件或目录到本地" disabled>下载</button>
+                <button class="ghost-btn small" id="btnSshExport" type="button" title="导出终端输出为文本文件（UTF-8 BOM + CRLF）">导出</button>
+              </div>
+            </div>
+            <div class="ssh-screen" id="sshScreen" tabindex="0" aria-label="SSH 终端输出" title="点击终端后可直接键盘输入；鼠标拖动可选中文本，Ctrl+C / Ctrl+Shift+C 复制；Ctrl+V 粘贴；支持 Ctrl+A / Ctrl+E / Ctrl+U / Ctrl+K / Ctrl+W 等常用快捷键；可把本地文件拖入终端直接上传；右键可复制/粘贴/粘贴并回车/导出/清屏（类似执行 clear 命令：清空屏幕与回滚历史并在顶部保留提示符）">
+              <div class="ssh-lines" id="sshLines"></div>
+              <span class="ssh-cursor hidden" id="sshCursor"></span>
+              <textarea id="sshInput" class="ssh-hidden-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="终端键盘输入"></textarea>
+            </div>
+            <div class="ssh-splitter hidden" id="sshAiSplitter" role="separator" aria-orientation="horizontal" aria-label="调整终端与 AI 执行窗口高度" title="上下拖动调整终端与 AI 执行窗口大小（双击恢复默认高度）"></div>
+            <div class="ssh-ai-panel hidden" id="sshAiPanel">
+              <div class="ssh-ai-head"><span>AI 助手</span><span class="ssh-ai-status" id="sshAiStatus"></span><span class="spacer"></span><button class="ghost-btn small" id="btnSshAiExport" type="button" title="导出 AI 执行结果为 Markdown（.md）" disabled>导出 MD</button></div>
+              <div class="ssh-ai-log" id="sshAiLog"></div>
+            </div>
+            <div class="ssh-ai-bar">
+              <input id="sshAiInput" type="text" aria-label="AI 执行任务输入" autocomplete="off" spellcheck="false">
+              <button class="dark-btn" id="btnSshAiRun" type="button" title="让当前配置的模型在当前 SSH 会话中执行任务">AI执行</button>
+              <button class="ghost-btn" id="btnSshAiStop" type="button" disabled>停止</button>
+            </div>
+          </section>
+        </div>
+        <input type="file" id="sshUploadInput" class="hidden" multiple aria-hidden="true" tabindex="-1">
+        <div class="ssh-ctx-menu hidden" id="sshTermMenu" role="menu"></div>
+        <div class="ssh-ctx-menu hidden" id="sshHostMenu" role="menu"></div>
+        <div class="ssh-pwd-mask hidden" id="sshPwdModal" role="dialog" aria-modal="true">
+          <div class="ssh-pwd-card">
+            <strong id="sshPwdTitle">连接 · 输入 SSH 密码</strong>
+            <p class="ssh-pwd-sub" id="sshPwdSub"></p>
+            <input id="sshPwdInput" type="password" placeholder="请输入 SSH 密码（可留空，在终端中手动输入）" autocomplete="new-password">
+            <div class="ssh-pwd-actions">
+              <button class="ghost-btn" id="btnSshPwdCancel" type="button">取消</button>
+              <button class="dark-btn" id="btnSshPwdOk" type="button">连接</button>
+            </div>
+          </div>
+        </div>
+        <div class="ssh-pwd-mask hidden" id="sshTextModal" role="dialog" aria-modal="true">
+          <div class="ssh-pwd-card">
+            <strong id="sshTextTitle"></strong>
+            <p class="ssh-pwd-sub" id="sshTextSub"></p>
+            <input id="sshTextInput" type="text" autocomplete="off" spellcheck="false">
+            <div class="ssh-pwd-actions">
+              <button class="ghost-btn" id="btnSshTextCancel" type="button">取消</button>
+              <button class="dark-btn" id="btnSshTextOk" type="button">确定</button>
+            </div>
+          </div>
+        </div>
+        <div class="ssh-pwd-mask hidden" id="sshConfirmModal" role="dialog" aria-modal="true">
+          <div class="ssh-pwd-card">
+            <strong id="sshConfirmTitle"></strong>
+            <p class="ssh-pwd-sub" id="sshConfirmSub"></p>
+            <div class="ssh-pwd-actions">
+              <button class="ghost-btn" id="btnSshConfirmCancel" type="button">取消</button>
+              <button class="dark-btn danger" id="btnSshConfirmOk" type="button">确定删除</button>
+            </div>
+          </div>
+        </div>
+        <div id="sshConnVars" class="ssh-hidden-vars" aria-hidden="true">
+          <input id="sshHost" type="text" autocomplete="off">
+          <input id="sshPort" type="text" value="22" inputmode="numeric" autocomplete="off">
+          <input id="sshUser" type="text" autocomplete="off">
+          <select id="sshAuth">
+            <option value="password">密码</option>
+            <option value="key">私钥文件</option>
+            <option value="agent">SSH Agent（默认身份）</option>
+          </select>
+          <input id="sshPassword" type="password" autocomplete="new-password">
+          <input id="sshKeyPath" type="text" autocomplete="off">
+          <input id="sshTrustNew" type="checkbox" checked>
+          <input id="sshSaveLog" type="checkbox">
+          <input id="sshLogDir" type="text" autocomplete="off">
+          <div id="sshKeysHint"></div>
+          <span id="sshLogHint"></span>
+        </div>
+      </div>
+    </section>
+    <!-- ============ 中栏：笔记（v3.0.41 内嵌主界面：标题下按钮同一行；新增大代码块可填写区域、字号调整与更可靠的图片粘贴/导出） ============ -->
+    <section class="panel notes-panel hidden" id="panelNotes">
+      <div class="notes-workspace" id="notesWorkspace">
+        <div class="notes-body">
+          <aside class="notes-side">
+            <div class="notes-side-head">
+              <input class="notes-search" id="notesSearch" type="search" placeholder="搜索标题 / 正文" autocomplete="off" spellcheck="false" aria-label="搜索笔记">
+              <div class="notes-filter-bar hidden" id="notesFilterBar"></div>
+              <div class="notes-recent hidden" id="notesRecent"></div>
+            </div>
+            <div class="notes-tree" id="notesTree" tabindex="0" aria-label="笔记目录树"></div>
+          </aside>
+          <section class="notes-main">
+            <div class="notes-title-row">
+              <button class="ghost-btn small notes-side-toggle" id="btnNotesToggleSide" type="button" title="收起左侧目录栏，让编辑区域更大" aria-label="收起左侧目录栏" aria-expanded="true">☰</button>
+              <span class="notes-title" id="notesTitle"></span>
+              <span class="notes-tags" id="notesTags"></span>
+              <span class="notes-dirty" id="notesDirty"></span>
+            </div>
+            <div class="notes-tools" id="notesTools" aria-label="笔记工具栏">
+              <button class="dark-btn" id="btnNotesSave" type="button" title="保存（Ctrl+S）">保存</button>
+              <span class="notes-tools-sep" aria-hidden="true"></span>
+              <button class="notes-fmt-btn" id="btnNotesBold" type="button" title="加粗（Ctrl+B）"><b>B</b> 加粗</button>
+              <button class="notes-fmt-btn" id="btnNotesCode" type="button" title="在光标处插入代码块区域（选区内为代码块时取消）">代码块</button>
+              <label class="notes-color-wrap" title="文字颜色">文字颜色<input type="color" id="notesColor" value="#c0392b" aria-label="文字颜色"></label>
+              <label class="notes-color-wrap" title="文字背景色">背景色<input type="color" id="notesBg" value="#fff3a3" aria-label="文字背景色"></label>
+              <span class="notes-size-wrap" id="notesSizeWrap">
+                <button class="notes-fmt-btn" id="btnNotesSize" type="button" title="调整选中文字的字号" aria-haspopup="menu" aria-expanded="false">字号</button>
+                <span class="notes-size-menu hidden" id="notesSizeMenu" role="menu" aria-label="字号选择">
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="12">12 px</button>
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="14">14 px</button>
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="16">16 px</button>
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="18">18 px</button>
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="20">20 px</button>
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="24">24 px</button>
+                  <button type="button" class="notes-size-item" role="menuitem" data-size="28">28 px</button>
+                </span>
+              </span>
+              <span class="notes-tools-sep" aria-hidden="true"></span>
+              <span class="notes-manage-wrap" id="notesManageWrap">
+                <button class="notes-fmt-btn notes-manage-btn" id="btnNotesManage" type="button" title="笔记管理：导入导出、标签、历史、回收站、备份与目录" aria-haspopup="menu" aria-expanded="false">管理 ▼</button>
+                <div class="notes-manage-menu hidden" id="notesManageMenu" role="menu" aria-label="笔记管理">
+                  <div class="notes-manage-title">导入与导出</div>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesImport">导入 Markdown…</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesExportMd">导出 Markdown</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesExport">导出独立 HTML</button>
+                  <div class="notes-manage-title">内容与整理</div>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesInsertImage">插入图片…</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesTag">编辑标签…</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesFilterTag">按标签筛选</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesHistory">版本历史…</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesTrash">回收站…</button>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesBackup">备份全部笔记</button>
+                  <div class="notes-manage-title">目录</div>
+                  <button type="button" role="menuitem" class="notes-manage-item" id="btnNotesOpenDir">打开笔记目录</button>
+                </div>
+              </span>
+            </div>
+            <div class="notes-img-bar hidden" id="notesImgBar" role="toolbar" aria-label="图片调整">
+              <span class="notes-img-bar-label">图片</span>
+              <button type="button" class="notes-img-btn" data-img-width="25">25%</button>
+              <button type="button" class="notes-img-btn" data-img-width="50">50%</button>
+              <button type="button" class="notes-img-btn" data-img-width="75">75%</button>
+              <button type="button" class="notes-img-btn" data-img-width="100">100%</button>
+              <button type="button" class="notes-img-btn" data-img-align="left">左对齐</button>
+              <button type="button" class="notes-img-btn" data-img-align="center">居中</button>
+              <button type="button" class="notes-img-btn" data-img-align="right">右对齐</button>
+              <button type="button" class="notes-img-btn notes-img-del" id="btnNotesImgDelete">删除图片</button>
+            </div>
+            <div class="notes-editor notes-rich" id="notesEditor" contenteditable="true" spellcheck="false" aria-label="笔记编辑区"></div>
+          </section>
+        </div>
+        <div class="ssh-ctx-menu hidden" id="notesMenu" role="menu"></div>
+        <input type="file" id="notesImportFileInput" class="notes-file-input" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple>
+        <input type="file" id="notesImageFileInput" class="notes-file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" multiple>
+      </div>
+    </section>
+    <!-- ============ 中栏：常用工具（v3.0.44 内嵌主界面：程序 / 文件 / CMD 命令快捷方式，支持拖拽添加） ============ -->
+    <section class="panel tools-panel hidden" id="panelTools">
+      <div class="tools-workspace" id="toolsWorkspace">
+        <div class="tools-head">
+          <div class="tools-head-copy">
+            <strong>常用工具</strong>
+          </div>
+          <div class="tools-head-actions">
+            <button class="ghost-btn small" id="btnToolsPickFile" type="button" title="选择程序、快捷方式或文件并上传保存">选择文件…</button>
+            <button class="dark-btn" id="btnToolsToggleForm" type="button" aria-expanded="false">＋ 添加工具</button>
+          </div>
+        </div>
+        <div class="tools-form hidden" id="toolsForm">
+          <div class="tools-form-grid">
+            <label>名称（可选）<input id="toolName" type="text" maxlength="60" placeholder="留空自动使用文件名 / 命令名" autocomplete="off"></label>
+            <label>类型
+              <select id="toolKind">
+                <option value="auto">自动识别</option>
+                <option value="path">程序 / 文件路径</option>
+                <option value="command">CMD 命令</option>
+              </select>
+            </label>
+            <label class="tools-form-target">目标
+              <input id="toolTarget" type="text" placeholder="程序路径或 CMD 命令" autocomplete="off" spellcheck="false">
+            </label>
+          </div>
+          <div class="tools-form-actions">
+            <span class="foot-spacer"></span>
+            <button class="ghost-btn" id="btnToolsCancel" type="button">取消</button>
+            <button class="dark-btn" id="btnToolsAdd" type="button">添加</button>
+          </div>
+        </div>
+        <div class="tools-drop" id="toolsDrop" aria-label="常用工具列表">
+          <div class="tools-grid" id="toolsGrid"></div>
+          <div class="tools-empty" id="toolsEmpty"><strong>还没有常用工具</strong></div>
+          <div class="tools-drop-mask" id="toolsDropMask"><span>松开鼠标即可添加常用工具</span></div>
+        </div>
+        <!-- v3.0.49：卡片超过一页时显示翻页 / 页码跳转；卡片可拖拽调整顺序 -->
+        <div class="tools-pager hidden" id="toolsPager" aria-label="常用工具翻页">
+          <button class="ghost-btn small" id="btnToolsPrev" type="button">上一页</button>
+          <span class="tools-page-nums" id="toolsPageNums"></span>
+          <button class="ghost-btn small" id="btnToolsNext" type="button">下一页</button>
+          <span class="tools-page-jump">
+            <input id="toolsPageInput" type="number" min="1" value="1" aria-label="跳转页码">
+            <button class="ghost-btn small" id="btnToolsPageGo" type="button">跳转</button>
+          </span>
+        </div>
+        <input type="file" id="toolsFileInput" class="notes-file-input" multiple>
+      </div>
+      <div class="ssh-ctx-menu hidden" id="toolsMenu" role="menu"></div>
+    </section>
+
+    <!-- ============ 编辑常用工具弹窗（v3.0.45：修改名称 / 类型 / 目标路径） ============ -->
+    <div class="modal-mask hidden" id="toolEditModal">
+      <div class="modal tools-edit-modal" role="dialog" aria-modal="true" aria-label="编辑常用工具">
+        <div class="modal-head">
+          <strong>编辑常用工具</strong>
+          <button class="ghost-btn small" id="btnToolEditClose" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <label>名称（可选）
+            <input id="toolEditName" type="text" maxlength="60" placeholder="留空自动使用文件名 / 命令名" autocomplete="off">
+          </label>
+          <label>类型
+            <select id="toolEditKind">
+              <option value="auto">自动识别</option>
+              <option value="path">程序 / 文件路径</option>
+              <option value="command">CMD 命令</option>
+            </select>
+          </label>
+          <label>目标
+            <input id="toolEditTarget" type="text" placeholder="程序路径或 CMD 命令" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <div class="modal-foot">
+          <span class="foot-spacer"></span>
+          <button class="ghost-btn" id="btnToolEditCancel" type="button">取消</button>
+          <button class="dark-btn" id="btnToolEditSave" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============ 右栏：修改确认与还原 / 操作记录 ============ -->
+  <aside class="rightpanel" id="rightPanel">
+    <div class="rp-head">
+      <div class="rp-tabs" id="rpTabs">
+        <button class="rp-tab active" data-rp="fixes">修改确认与还原 <span class="rp-count" id="pendingBadge2">0</span></button>
+        <button class="rp-tab" data-rp="ops">操作记录</button>
+      </div>
+      <div class="rp-tools">
+        <button class="ghost-btn small" id="btnRefreshFixes" title="刷新">刷新</button>
+        <button class="ghost-btn small" id="btnCloseRP" title="收起面板">×</button>
+      </div>
+    </div>
+    <div class="rp-body" id="rpFixes"></div>
+    <div class="rp-body hidden" id="rpOps"></div>
+  </aside>
+</div>
+
+<!-- ============ 模型设置弹窗 ============ -->
+<div class="modal-mask hidden" id="settingsModal">
+  <div class="modal">
+    <div class="modal-head">
+      <strong>模型设置</strong>
+      <button class="ghost-btn small" id="btnCloseSettings">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint">配置多个 OpenAI 兼容模型（vLLM / DeepSeek 等），保存后点击顶栏模型名称即可自由切换。配置仅保存在本机 <code>data/config.json</code>。</p>
+      <div class="cfg-model-row">
+        <label class="cfg-model-pick">已添加模型（可添加多个，保存后在顶栏切换）
+          <select id="cfgModelSelect"></select>
+        </label>
+        <button class="ghost-btn cfg-model-add" id="btnAddModel" type="button">新增</button>
+        <button class="ghost-btn cfg-model-del" id="btnDeleteModel" type="button">删除</button>
+      </div>
+      <label>接口地址 (Base URL)
+        <input id="cfgBaseUrl" type="text" placeholder="例如 http://10.0.0.8:8000/v1" spellcheck="false">
+      </label>
+      <label>API Key（可选）
+        <input id="cfgApiKey" type="password" placeholder="本地 vLLM 通常可留空" autocomplete="off">
+      </label>
+      <label>模型名称
+        <input id="cfgModel" type="text" placeholder="deepseek-v4.1-flash-1214" spellcheck="false">
+      </label>
+      <label>User-Agent（请求模型接口时的程序标识，可自定义，留空用默认 Windows-AI-Assistant/版本）
+        <input id="cfgUserAgent" type="text" placeholder="Windows-AI-Assistant" spellcheck="false">
+      </label>
+      <div class="cfg-row">
+        <label>温度
+          <input id="cfgTemp" type="number" step="0.1" min="0" max="2">
+        </label>
+        <label>最大输出 tokens
+          <input id="cfgMaxTokens" type="number" step="256" min="256" max="32768">
+        </label>
+        <label>超时（秒）
+          <input id="cfgTimeout" type="number" step="10" min="10" max="600">
+        </label>
+      </div>
+      <div class="cfg-row">
+        <label>最大上下文 tokens（如 450000，超出自动裁剪最早对话）
+          <input id="cfgContext" type="number" step="1000" min="2048" max="2000000">
+        </label>
+        <label>推理强度（reasoning_effort）
+          <select id="cfgEffort">
+            <option value="">默认（不指定，模型自动）</option>
+            <option value="none">none · 关闭思考（最快）</option>
+            <option value="minimal">minimal · 极简思考</option>
+            <option value="low">low · 低</option>
+            <option value="medium">medium · 中</option>
+            <option value="high">high · 高</option>
+            <option value="xhigh">xhigh · 很高</option>
+            <option value="max">max · 最高（最慢、最耗 token）</option>
+          </select>
+        </label>
+        <label>最大分析轮数（0 = 不限制，默认）
+          <input id="cfgMaxRounds" type="number" step="1" min="0" max="200">
+        </label>
+      </div>
+      <div class="cfg-test-row">
+        <button class="ghost-btn" id="btnTestLLM">测试连接</button>
+        <span id="cfgTestResult" class="cfg-test-result"></span>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn foot-spacer" id="btnOpenMaintenance" type="button">数据维护…</button>
+      <button class="ghost-btn" id="btnCancelSettings">取消</button>
+      <button class="dark-btn" id="btnSaveSettings">保存配置</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 运行数据维护弹窗 ============ -->
+<div class="modal-mask hidden" id="maintenanceModal">
+  <div class="modal maint-modal">
+    <div class="modal-head">
+      <strong>运行数据维护</strong>
+      <button class="ghost-btn small" id="btnCloseMaintenance">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint">查看运行数据占用并按类别清理运行缓存；待确认、执行中、还原中方案的执行前快照始终保留。每个类别都会先列出将清理/轮转的内容并再次确认；会话、导出报告、修改方案等业务数据不会被清理。保留策略保存后用于预览、清理与下次启动自动清理。</p>
+      <div id="maintStats" class="maint-stats"></div>
+      <div id="maintRecordsDetail" class="maint-detail"></div>
+      <div class="cfg-row two">
+        <label>旧备份保留天数
+          <input id="maintKeepDays" type="number" step="1" min="0" max="3650" value="90">
+        </label>
+        <label>至少保留最近备份数
+          <input id="maintKeepLatest" type="number" step="1" min="0" max="1000" value="50">
+        </label>
+      </div>
+      <div class="cfg-row two">
+        <label>截图保留天数
+          <input id="maintShotDays" type="number" step="1" min="0" max="3650" value="30">
+        </label>
+        <label>至少保留最近截图数
+          <input id="maintShotLatest" type="number" step="1" min="0" max="5000" value="300">
+        </label>
+      </div>
+      <div class="cfg-row two">
+        <label>主机信息保留天数
+          <input id="maintHostDays" type="number" step="1" min="0" max="3650" value="180">
+        </label>
+        <label>至少保留最近主机信息数
+          <input id="maintHostLatest" type="number" step="1" min="0" max="5000" value="200">
+        </label>
+      </div>
+      <div class="maint-clean-row">
+        <button class="ghost-btn maint-clean" id="btnCleanupTmp" type="button" data-targets="tmp">清理临时文件</button>
+        <button class="ghost-btn maint-clean" id="btnCleanupScreenshots" type="button" data-targets="screenshots">清理旧截图</button>
+        <button class="ghost-btn maint-clean" id="btnCleanupHostinfo" type="button" data-targets="hostinfo">清理主机信息</button>
+        <button class="ghost-btn maint-clean" id="btnRotateLogs" type="button" data-targets="logs">轮转超限日志</button>
+        <button class="dark-btn maint-clean" id="btnCleanupBackups" type="button" data-targets="backups">一键清理旧备份</button>
+      </div>
+      <div id="maintResult" class="cfg-test-result muted"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn" id="btnOpenDataDir" type="button">打开数据目录</button>
+      <button class="ghost-btn" id="btnMaintAudit" type="button" title="查看远程探测、远程执行与配对审计日志">远程审计…</button>
+      <span class="foot-spacer"></span>
+      <button class="ghost-btn" id="btnSavePolicy" type="button">保存保留策略</button>
+      <button class="ghost-btn" id="btnCloseMaintenance2">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 连接其他电脑弹窗 ============ -->
+<div class="modal-mask hidden" id="connectModal">
+  <div class="modal">
+    <div class="modal-head">
+      <strong>连接其他电脑（远程协助）</strong>
+      <button class="ghost-btn small" id="btnCloseConnect">×</button>
+    </div>
+    <div class="modal-body">
+      <ol class="connect-steps">
+        <li><b>让对方运行客户端</b>：另存独立客户端后发给需要帮助的人，对方双击运行（弹出「用户账户控制」请点「是」）；也可使用备用 PowerShell 脚本包。对方电脑无需安装 Python。</li>
+        <li><b>填写连接信息</b>：把对方客户端窗口里的「连接地址」和「配对码」填到下面；也可把那几行文字整段粘贴到「连接地址」框自动识别。</li>
+      </ol>
+      <div class="connect-options">
+        <div class="connect-option hidden" id="connectOptionExe">
+          <div class="connect-option-text"><strong>独立客户端 EXE（推荐）</strong><span>对方双击运行后显示连接地址与配对码，适合大多数场景</span></div>
+          <button class="dark-btn" id="btnDownloadAgentExe" type="button"><svg class="ico"><use href="#i-download"/></svg> 保存客户端 EXE</button>
+        </div>
+        <div class="connect-option" id="connectOptionScript">
+          <div class="connect-option-text"><strong>PowerShell 协助脚本 ZIP</strong><span>备用方案 · 解压后双击「启动协助.cmd」运行</span></div>
+          <button class="ghost-btn" id="btnDownloadAgent" type="button"><svg class="ico"><use href="#i-download"/></svg> 保存协助脚本 ZIP</button>
+        </div>
+      </div>
+      <div class="conn-grid">
+        <label>连接地址（IP:端口）
+          <input id="connAddr" type="text" placeholder="例如 172.16.64.58:28765（只填 IP 默认端口 28765）" spellcheck="false" autocomplete="off">
+        </label>
+        <label>配对码
+          <input id="connCode" type="text" placeholder="例如 B047-E94B-2661（网卡 MAC 地址）" spellcheck="false" autocomplete="off">
+        </label>
+      </div>
+      <label>备注名称（可选）
+        <input id="connName" type="text" placeholder="留空则使用对方计算机名" autocomplete="off">
+      </label>
+      <div id="connError" class="conn-error hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn" id="btnCancelConnect">取消</button>
+      <button class="dark-btn" id="btnDoConnect">连接</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask hidden" id="reportModal"><div class="modal report-modal">
+  <div class="modal-head"><strong>导出排障报告</strong><button class="ghost-btn" id="closeReportModal">×</button></div>
+  <div class="modal-body">
+    <p class="modal-hint">报告包含排查记录及修复、还原结果。可按时间范围筛选并按设备查看记录数量；「导出当前会话」只包含本次诊断（自上次「新会话」以来）的记录；新会话只清空当前对话，累计导出报告记录可在这里按当前设备或全部范围清理。</p>
+    <div class="report-range-row">
+      <label>时间范围
+        <select id="reportRange">
+          <option value="">全部时间</option>
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+          <option value="90">最近 90 天</option>
+        </select>
+      </label>
+    </div>
+    <div id="reportSummary" class="report-summary">正在统计累计记录…</div>
+  </div>
+  <div class="modal-foot">
+    <button class="ghost-btn foot-spacer" id="btnClearReportCurrent" type="button">清理当前设备记录</button>
+    <button class="ghost-btn" id="btnClearReportModal" type="button">清理全部记录</button>
+    <button class="dark-btn" id="reportSession" type="button">导出当前会话</button>
+    <button class="ghost-btn" id="reportCurrent">导出当前设备</button>
+    <button class="ghost-btn" id="reportAll">导出全部设备</button>
+  </div>
+</div></div>
+<div class="modal-mask hidden" id="auditModal">
+  <div class="modal audit-modal">
+    <div class="modal-head">
+      <strong>远程审计日志</strong>
+      <button class="ghost-btn small" id="btnCloseAudit">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint">记录所有远程探测、远程执行与配对事件（data/remote_audit.log 及 .1～.3 轮转文件），最新记录在最前；支持按事件类型、设备和时间筛选、分页加载与导出 CSV；「清空日志」会同时清空轮转历史文件。</p>
+      <div class="audit-filter-row">
+        <label>事件类型
+          <select id="auditEvent">
+            <option value="">全部事件</option>
+            <option value="remote_call">远程调用（remote_call）</option>
+            <option value="pair_request">配对请求（pair_request）</option>
+            <option value="pair_result">配对结果（pair_result）</option>
+            <option value="pair_allow">配对允许（pair_allow）</option>
+            <option value="pair_deny">配对拒绝（pair_deny）</option>
+            <option value="pair_required">未配对访问（pair_required）</option>
+            <option value="auth_fail">认证失败（auth_fail）</option>
+            <option value="auth_lock">认证锁定（auth_lock）</option>
+            <option value="connected">客户端连接（connected）</option>
+            <option value="trust_revoke">移除信任（trust_revoke）</option>
+            <option value="trust_restore">恢复信任（trust_restore）</option>
+            <option value="trust_revoke_all">全部移除信任（trust_revoke_all）</option>
+          </select>
+        </label>
+        <label>设备
+          <select id="auditDevice"><option value="">全部设备</option></select>
+        </label>
+        <label>时间
+          <select id="auditRange">
+            <option value="">全部时间</option>
+            <option value="1">最近 24 小时</option>
+            <option value="7">最近 7 天</option>
+            <option value="30">最近 30 天</option>
+          </select>
+        </label>
+        <label class="audit-auto"><input type="checkbox" id="auditAuto"> 自动刷新</label>
+        <button class="ghost-btn" id="btnAuditRefresh" type="button">刷新</button>
+      </div>
+      <div class="audit-tools">
+        <div id="auditCount" class="audit-count"></div>
+        <button class="ghost-btn small" id="btnAuditExport" type="button">导出 CSV</button>
+        <button class="ghost-btn small hidden" id="btnAuditMore" type="button">加载更多</button>
+      </div>
+      <div id="auditList" class="audit-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn audit-clear" id="btnAuditClear" type="button">清空日志</button>
+      <button class="ghost-btn" id="btnCloseAudit2" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+<div class="modal-mask hidden" id="remoteCmdConfirmModal">
+  <div class="modal remote-cmd-modal">
+    <div class="modal-head"><strong>远程命令确认</strong><button class="ghost-btn small" id="btnCloseRemoteCmdConfirm" type="button">×</button></div>
+    <div class="modal-body">
+      <p class="modal-hint">即将在远程电脑上执行命令，请确认目标设备与权限：</p>
+      <pre class="remote-cmd-detail" id="remoteCmdConfirmDetail"></pre>
+      <label class="remote-cmd-option"><input type="checkbox" id="remoteCmdDontAsk"> 本次连接不再提示</label>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn" id="btnRemoteCmdCancel" type="button">取消</button>
+      <button class="dark-btn danger" id="btnRemoteCmdOk" type="button">执行</button>
+    </div>
+  </div>
+</div>
+<!-- ============ SSH 设置（默认选项，v3.0.33 精简为单列表单） ============ -->
+<div class="modal-mask hidden" id="sshSettingsModal">
+  <div class="modal ssh-settings-modal">
+    <div class="modal-head">
+      <strong>SSH 终端设置</strong>
+      <button class="ghost-btn small" id="btnCloseSshSettings" type="button">×</button>
+    </div>
+    <div class="ssh-settings-body">
+      <div class="ssh-settings-form">
+        <label>终端字号（10-20）<input id="sshSetFontSize" type="number" min="10" max="20" step="1" value="13"></label>
+        <label class="ssh-check"><input type="checkbox" id="sshSetDefaultSaveLog"> 新建连接时默认勾选「自动保存终端日志（.log）」</label>
+        <label>默认日志目录（留空使用默认）
+          <div class="ssh-dir-row">
+            <input id="sshSetDefaultLogDir" type="text" placeholder="留空使用默认日志目录" autocomplete="off" spellcheck="false">
+            <button class="ghost-btn" id="btnSshOpenLogDir" type="button" title="创建并打开当前填写（或默认）的日志目录">打开日志目录</button>
+          </div>
+        </label>
+        <label class="ssh-check"><input type="checkbox" id="sshSetTrustNew" checked> 首次连接默认自动信任主机指纹（TOFU）</label>
+        <label class="ssh-check"><input type="checkbox" id="sshSetAiExec" checked> 允许模型在 SSH 会话中执行命令（关闭后「AI执行」不可用）</label>
+        <label>模型最大工具调用轮数（1-30）<input id="sshSetAiRounds" type="number" min="1" max="30" step="1" value="12"></label>
+      </div>
+    </div>
+    <div class="ssh-settings-foot">
+      <span class="ssh-settings-tip" id="sshSettingsTip"></span>
+      <button class="ghost-btn" id="btnCancelSshSettings" type="button">取消</button>
+      <button class="dark-btn" id="btnSaveSshSettings" type="button">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SSH 主机管理 ============ -->
+<div class="modal-mask hidden" id="sshHostsModal">
+  <div class="modal ssh-hosts-modal">
+    <div class="modal-head">
+      <strong>主机管理</strong>
+      <span class="ssh-head-sub">预设常用主机：名称 / 分组 / 认证方式 / 私钥 / 密码 / 日志选项在这里维护；点击「连接」或保存并连接即可直接连接；密码经本机加密保存</span>
+      <button class="ghost-btn small" id="btnCloseSshHosts" type="button">×</button>
+    </div>
+    <div class="ssh-hosts-body">
+      <div class="ssh-hosts-left">
+        <div class="ssh-hosts-list" id="sshHostsList"></div>
+        <div class="ssh-hosts-list-actions">
+          <button class="ghost-btn" id="btnSshHostNew" type="button">+ 新增主机</button>
+          <button class="ghost-btn danger-text" id="btnSshHostDelete" type="button">删除选中</button>
+        </div>
+      </div>
+      <div class="ssh-hosts-form">
+        <label>名称（显示名）<input id="sshHostName" type="text" placeholder="例如 生产服务器 1" autocomplete="off"></label>
+        <div class="ssh-row2">
+          <label>分组<input id="sshHostGroup" type="text" placeholder="可选，例如 生产 / 测试"></label>
+          <label>端口<input id="sshHostPort" type="text" value="22" inputmode="numeric"></label>
+        </div>
+        <label>主机（IP / 域名）<input id="sshHostAddr" type="text" placeholder="例如 192.168.1.20" autocomplete="off" spellcheck="false"></label>
+        <div class="ssh-row2">
+          <label>用户名<input id="sshHostUser" type="text" placeholder="可选" autocomplete="off"></label>
+          <label>认证方式
+            <select id="sshHostAuth">
+              <option value="password">密码</option>
+              <option value="key">私钥文件</option>
+              <option value="agent">SSH Agent</option>
+            </select>
+          </label>
+        </div>
+        <label>私钥文件路径（私钥认证）<input id="sshHostKey" type="text" placeholder="例如 C:\Users\你\.ssh\id_ed25519" autocomplete="off" spellcheck="false"></label>
+        <label id="sshHostPasswordField">密码（密码认证）<input id="sshHostPassword" type="password" placeholder="密码认证主机密码（保存后点击主机直接连接）" autocomplete="new-password"></label>
+        <label>备注<input id="sshHostNote" type="text" placeholder="可选，例如 机房 A / 测试机" autocomplete="off"></label>
+        <label>日志目录（留空使用默认）<input id="sshHostLogDir" type="text" placeholder="留空使用默认日志目录" autocomplete="off" spellcheck="false"></label>
+        <div class="ssh-hosts-checks">
+          <label class="ssh-check"><input type="checkbox" id="sshHostTrust" checked> 信任新主机指纹</label>
+          <label class="ssh-check"><input type="checkbox" id="sshHostSaveLog"> 自动保存终端日志</label>
+        </div>
+        <div class="ssh-hosts-form-actions">
+          <button class="ghost-btn" id="btnSshHostSave" type="button">保存主机</button>
+          <button class="dark-btn" id="btnSshHostConnect" type="button">保存并连接</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<span id="sshMeasure" class="ssh-measure" aria-hidden="true">0000000000</span>
+<div id="imagePreview" class="modal-mask hidden image-preview"><button id="showOriginalImage" class="ghost-btn hidden" title="加载完整分辨率图片">查看原图</button><button id="closeImagePreview" class="ghost-btn" title="关闭预览">×</button><img alt="图片预览"></div>
+<div class="panel-grip left-grip" id="leftGrip" title="拖动调整设备面板宽度"></div>
+<div class="panel-grip right-grip" id="rightGrip" title="拖动调整确认面板宽度"></div>
+
+<!-- ============ 设备分组管理弹窗 ============ -->
+<div class="modal-mask hidden" id="groupModal">
+  <div class="modal modal-group">
+    <div class="modal-head">
+      <strong id="groupModalTitle">设备分组管理</strong>
+      <button class="ghost-btn small" id="btnCloseGroups">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint">在设备卡片上点「分组」即可把设备加入对应分组；删除分组不会删除设备（组内设备会移到「未分组」）。</p>
+      <div class="group-add-row">
+        <input id="groupNewName" type="text" maxlength="24" placeholder="输入分组名称（最多 24 个字）" autocomplete="off">
+        <button class="dark-btn" id="btnCreateGroup">新建分组</button>
+        <button class="ghost-btn hidden" id="btnCancelGroupRename">取消</button>
+      </div>
+      <div id="groupError" class="conn-error hidden"></div>
+      <div id="groupList" class="group-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn" id="btnCloseGroups2">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 笔记输入弹窗（新建目录/新建笔记/重命名共用） -->
+<div class="modal-mask hidden" id="notesInputModal" role="dialog" aria-modal="true">
+  <div class="modal notes-prompt-modal">
+    <div class="modal-head">
+      <strong id="notesInputTitle"></strong>
+      <button class="ghost-btn small" id="btnNotesInputClose" type="button" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint" id="notesInputSub"></p>
+      <input class="notes-input" id="notesInput" type="text" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn" id="btnNotesInputCancel" type="button">取消</button>
+      <button class="dark-btn" id="btnNotesInputOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 笔记版本历史弹窗 -->
+<div class="modal-mask hidden" id="notesHistoryModal" role="dialog" aria-modal="true" aria-label="版本历史">
+  <div class="modal notes-history-modal">
+    <div class="modal-head">
+      <strong id="notesHistoryTitle">版本历史</strong>
+      <button class="ghost-btn small" id="btnNotesHistoryClose" type="button" title="关闭">×</button>
+    </div>
+    <div class="modal-body notes-history-body">
+      <div class="notes-history-list" id="notesHistoryList"></div>
+      <div class="notes-history-preview-wrap">
+        <div class="notes-history-preview-title" id="notesHistoryPreviewTitle">版本预览</div>
+        <pre class="notes-history-preview" id="notesHistoryPreview"></pre>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="notes-foot-hint" id="notesHistoryHint"></span>
+      <button class="ghost-btn" id="btnNotesHistoryClose2" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 笔记回收站弹窗 -->
+<div class="modal-mask hidden" id="notesTrashModal" role="dialog" aria-modal="true" aria-label="回收站">
+  <div class="modal notes-trash-modal">
+    <div class="modal-head">
+      <strong>回收站</strong>
+      <button class="ghost-btn small" id="btnNotesTrashCloseX" type="button" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="notes-trash-list" id="notesTrashList"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn notes-trash-empty" id="btnNotesTrashEmpty" type="button">清空回收站</button>
+      <button class="ghost-btn" id="btnNotesTrashClose" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 开发者信息弹窗（双击绿底 AI 图标弹出） -->
+<div class="modal-mask hidden" id="devInfoModal" role="dialog" aria-modal="true" aria-label="开发者信息">
+  <div class="modal dev-info-modal">
+    <div class="modal-head">
+      <strong>开发者信息</strong>
+      <button class="ghost-btn small" id="btnDevInfoClose" type="button" title="关闭">×</button>
+    </div>
+    <div class="modal-body dev-info-body">
+      <div class="dev-info-line">开发者：一颗种子</div>
+      <div class="dev-info-line dev-info-link">联系方式：fudanwuxi@126.com</div>
+      <div class="dev-info-line dev-info-version">版本信息：<span id="devInfoVersion">v--</span></div>
+    </div>
+    <div class="modal-foot">
+      <button class="dark-btn" id="btnDevInfoOk" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

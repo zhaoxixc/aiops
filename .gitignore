@@ -1,0 +1,9 @@
+# 运行时数据（配置可能包含 API Key，请勿提交）
+data/
+__pycache__/
+*.pyc
+server.log
+server.err.log
+build/
+dist/
+*.spec
