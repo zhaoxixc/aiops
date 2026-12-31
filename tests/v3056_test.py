@@ -88,7 +88,7 @@ def main():
     app_init = (ROOT / "app" / "__init__.py").read_text(encoding="utf-8")
     version_sync = (ROOT / "tools" / "version_sync.py").read_text(encoding="utf-8")
     build_native = (ROOT / "tools" / "build_native.py").read_text(encoding="utf-8-sig")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = ((ROOT / "README.md").read_text(encoding="utf-8") + "\n" + (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
     usage_txt = (ROOT / "dist" / "使用说明.txt").read_text(encoding="utf-8")
     handoff = (ROOT / "HANDOFF_v3.0.56.md").read_text(encoding="utf-8")
     check("版本号同步：version.json = native 3.0.56 / app 1.46，app/__init__.py 回退版本与 version_sync 文档一致",

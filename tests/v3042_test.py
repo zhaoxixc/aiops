@@ -170,7 +170,8 @@ def main():
           and "notesController.PasteClipboard();" in reg_dialogs)
     check("build_native.py 指南发布说明包含 v3.0.42 粘贴图片修复与 v3.0.42 / v1.32 版本记录",
           "v3.0.42" in build_native and "CF_DIBV5" in build_native and "v1.32" in build_native
-          and "粘贴图片" in build_native and "v3.0.42" in (ROOT / "README.md").read_text(encoding="utf-8"))
+          and "粘贴图片" in build_native and "v3.0.42" in ((ROOT / "README.md").read_text(encoding="utf-8")
+                                                            + (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")))
 
     print("== 7. 禁用词 / 缺字字符 / 文件编码检查 ==")
     changed = ("windows_native/NotesDialog.cs", "windows_native/NotesRich.cs", "windows_native/RegressionDialogs.cs",
