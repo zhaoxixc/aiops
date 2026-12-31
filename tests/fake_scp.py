@@ -8,6 +8,8 @@
 - ITEXE_FAKE_SCP_HOSTKEY=1 设置后先询问 (yes/no/[fingerprint])? 并校验输入 yes
 - ITEXE_FAKE_SCP_SLEEP  传输前等待秒数（用于测试取消）
 - ITEXE_FAKE_SCP_FAIL=1 输出权限错误并以退出码 1 结束
+- ITEXE_FAKE_SCP_FAIL_AFTER=N 成功传输 N 个源项目后输出权限错误并以退出码 1 结束（用于测试续传）
+- ITEXE_FAKE_SCP_PROGRESS=1 每个文件输出 0% / 50% / 100% 多条进度行（用于测试进度解析）
 """
 from __future__ import annotations
 
@@ -85,6 +87,32 @@ def _copy_item(src: Path, dest_dir: Path, recursive: bool) -> None:
         shutil.copy2(src, dest_dir / src.name)
 
 
+def _fmt_rate(n: int) -> str:
+    if n >= 1024 * 1024:
+        return "%.1fMB" % (n / 1048576.0)
+    if n >= 1024:
+        return "%.1fKB" % (n / 1024.0)
+    return "%dB" % max(0, int(n))
+
+
+def _emit_done(name: str, src: Path) -> None:
+    """输出 100% 进度行；ITEXE_FAKE_SCP_PROGRESS=1 时先输出 0% / 50% 中间进度。"""
+    try:
+        size = int(src.stat().st_size) if src.is_file() else 0
+    except Exception:
+        size = 0
+    if os.environ.get("ITEXE_FAKE_SCP_PROGRESS") == "1" and size > 0:
+        half = size // 2
+        sys.stdout.write("%s     0%%   %s   %s/s   00:02\r\n" % (name, _fmt_rate(1), _fmt_rate(max(1, size))))
+        sys.stdout.flush()
+        sys.stdout.write("%s    50%%   %s   %s/s   00:01\r\n" % (name, _fmt_rate(half), _fmt_rate(max(1, size))))
+        sys.stdout.flush()
+        sys.stdout.write("%s   100%%   %s   %s/s   00:00\r\n" % (name, _fmt_rate(size), _fmt_rate(max(1, size))))
+    else:
+        sys.stdout.write("%s    100%%   0   0.0KB/s   00:00\r\n" % name)
+    sys.stdout.flush()
+
+
 def main() -> int:
     args = sys.argv[1:]
     opts = _parse(args)
@@ -147,11 +175,20 @@ def main() -> int:
     sources, target = pos[:-1], pos[-1]
     is_remote, target_path = _split_spec(target)
     try:
+        fail_after = int(os.environ.get("ITEXE_FAKE_SCP_FAIL_AFTER") or "-1")
+    except Exception:
+        fail_after = -1
+    done_count = 0
+    try:
         if is_remote:
             # 上传：本地文件 -> 远端目录
             remote_dir = _remote_path(root, home, target_path)
             remote_dir.mkdir(parents=True, exist_ok=True)
             for src_spec in sources:
+                if fail_after >= 0 and done_count >= fail_after:
+                    sys.stdout.write("scp: /remote/path: Permission denied\r\n")
+                    sys.stdout.flush()
+                    return 1
                 src_remote, src_path = _split_spec(src_spec)
                 src = _remote_path(root, home, src_path) if src_remote else Path(src_spec)
                 if not src.exists():
@@ -159,13 +196,17 @@ def main() -> int:
                     sys.stdout.flush()
                     return 1
                 _copy_item(src, remote_dir, opts["recursive"])
-                sys.stdout.write("%s    100%%   0   0.0KB/s   00:00\r\n" % Path(src_spec).name)
-                sys.stdout.flush()
+                _emit_done(Path(src_spec).name, src)
+                done_count += 1
         else:
             # 下载：远端文件/目录 -> 本地目录
             local_dir = Path(target)
             local_dir.mkdir(parents=True, exist_ok=True)
             for src_spec in sources:
+                if fail_after >= 0 and done_count >= fail_after:
+                    sys.stdout.write("scp: /remote/path: Permission denied\r\n")
+                    sys.stdout.flush()
+                    return 1
                 src_remote, src_path = _split_spec(src_spec)
                 src = _remote_path(root, home, src_path) if src_remote else Path(src_spec)
                 if not src.exists():
@@ -173,8 +214,8 @@ def main() -> int:
                     sys.stdout.flush()
                     return 1
                 _copy_item(src, local_dir, opts["recursive"] or src.is_dir())
-                sys.stdout.write("%s    100%%   0   0.0KB/s   00:00\r\n" % src.name)
-                sys.stdout.flush()
+                _emit_done(src.name, src)
+                done_count += 1
     except Exception as exc:  # noqa: BLE001
         sys.stdout.write("scp: %s\r\n" % exc)
         sys.stdout.flush()

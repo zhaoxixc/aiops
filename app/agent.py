@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from . import attachments, fixes, state, tools
+from . import answer_actions, attachments, fixes, state, tools
 from .llm import LLMCancelled, LLMError, chat_completion_stream
 from .ps_runner import set_active_device, set_cancel_event
 
@@ -295,6 +295,8 @@ def iter_agent_events(user_text: str, images: list[str] | None = None, device: d
 
     proposals_this_turn: list[dict] = []
     assistant_images: list[str] = []
+    turn_images: list[dict] = []
+    turn_tools: list[dict] = []
     final_content: str | None = None
     final_in_history = False
     max_rounds = _max_rounds_from_config(cfg)
@@ -393,7 +395,14 @@ def iter_agent_events(user_text: str, images: list[str] | None = None, device: d
                         args = {}
 
                     label = tools.TOOL_LABELS.get(name, name or "工具")
-                    yield {"type": "tool_start", "name": name, "label": label}
+                    start_ev = {"type": "tool_start", "name": name, "label": label}
+                    if str(args.get("command") or "").strip():
+                        start_ev["command"] = str(args.get("command")).strip()[:300]
+                    for _pk in ("path", "file_path", "directory", "dir", "target", "folder"):
+                        if str(args.get(_pk) or "").strip():
+                            start_ev["path"] = str(args.get(_pk)).strip()[:300]
+                            break
+                    yield start_ev
 
                     if name == "propose_fix":
                         try:
@@ -410,12 +419,32 @@ def iter_agent_events(user_text: str, images: list[str] | None = None, device: d
                             ok = False
                             summary = "方案生成失败"
                             tool_result = {"ok": False, "error": str(exc)}
-                        yield {"type": "tool_end", "name": name, "label": label, "ok": ok, "summary": summary}
+                        try:
+                            evidence = answer_actions.tool_evidence(name, label, args, tool_result, ok, summary,
+                                                                    remote=bool(device))
+                        except Exception:  # noqa: BLE001
+                            evidence = None
+                        end_ev = {"type": "tool_end", "name": name, "label": label, "ok": ok, "summary": summary}
+                        if evidence:
+                            end_ev["evidence"] = evidence
+                            end_ev["actions"] = evidence.get("actions") or []
+                        yield end_ev
+                        turn_tools.append({"name": name, "label": label, "ok": ok, "summary": summary, "args": args})
                     else:
                         result, summary = tools.execute_tool(name, args)
                         ok = bool(result.get("ok"))
-                        yield {"type": "tool_end", "name": name, "label": label, "ok": ok,
-                               "blocked": bool(result.get("blocked")), "summary": summary}
+                        try:
+                            evidence = answer_actions.tool_evidence(name, label, args, result, ok, summary,
+                                                                    remote=bool(device))
+                        except Exception:  # noqa: BLE001
+                            evidence = None
+                        end_ev = {"type": "tool_end", "name": name, "label": label, "ok": ok,
+                                  "blocked": bool(result.get("blocked")), "summary": summary}
+                        if evidence:
+                            end_ev["evidence"] = evidence
+                            end_ev["actions"] = evidence.get("actions") or []
+                        yield end_ev
+                        turn_tools.append({"name": name, "label": label, "ok": ok, "summary": summary, "args": args})
                         tool_result = result
                         # 截屏 / 读图工具会返回图片：推给界面展示，并在本轮工具结果后作为图片消息附给模型
                         imgs = result.get("images") if isinstance(result, dict) else None
@@ -427,7 +456,7 @@ def iter_agent_events(user_text: str, images: list[str] | None = None, device: d
                                 img_path = str(img.get("path") or img.get("source_path") or "")
                                 if img_path and img_path not in assistant_images:
                                     assistant_images.append(img_path)
-                                yield {
+                                img_event = {
                                     "type": "image", "name": str(img.get("name") or ""),
                                     "path": str(img.get("path") or ""),
                                     "source_path": str(img.get("source_path") or ""),
@@ -437,6 +466,8 @@ def iter_agent_events(user_text: str, images: list[str] | None = None, device: d
                                     "mime": str(img.get("mime") or ""),
                                     "device": device_label, "remote": bool(device),
                                 }
+                                turn_images.append(img_event)
+                                yield img_event
 
                     history.append({
                         "role": "tool",
@@ -503,7 +534,13 @@ def iter_agent_events(user_text: str, images: list[str] | None = None, device: d
             history_dirty = True
         flush_history()
 
-        yield {"type": "final", "content": final_content}
+        final_ev = {"type": "final", "content": final_content}
+        try:
+            final_ev["actions"] = answer_actions.build_actions(final_content, images=turn_images,
+                                                               remote=bool(device))
+        except Exception:  # noqa: BLE001
+            final_ev["actions"] = []
+        yield final_ev
         report_entry = {
             "kind": "assistant",
             "text": final_content,

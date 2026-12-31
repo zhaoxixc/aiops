@@ -472,3 +472,93 @@ def run_check(module_id: str) -> dict:
     if not fn:
         raise KeyError(module_id)
     return fn()
+
+
+def check_summary_card(result: dict) -> dict:
+    """把体检结果压缩为「体检摘要卡」：评分等级 + 问题计数 + 关键问题 + 证据数（不直接铺开大量日志）。"""
+    res = result if isinstance(result, dict) else {}
+    findings = [f for f in (res.get("findings") or []) if isinstance(f, dict)]
+    errors = [f for f in findings if f.get("level") == "error"]
+    warns = [f for f in findings if f.get("level") == "warn"]
+    infos = [f for f in findings if f.get("level") == "info"]
+    oks = [f for f in findings if f.get("level") == "ok"]
+    try:
+        score = int(res.get("score") or 0)
+    except (TypeError, ValueError):
+        score = 0
+    level = "good" if score >= 85 else ("mid" if score >= 65 else "low")
+    key_findings = []
+    for f in errors + warns:
+        key_findings.append({"level": f.get("level") or "warn", "title": str(f.get("title") or ""),
+                             "detail": str(f.get("detail") or "")})
+        if len(key_findings) >= 3:
+            break
+    return {
+        "module": str(res.get("module") or ""),
+        "name": str(res.get("name") or ""),
+        "generated_at": str(res.get("generated_at") or ""),
+        "score": score,
+        "level": level,
+        "summary": str(res.get("summary") or ""),
+        "error_count": len(errors),
+        "warn_count": len(warns),
+        "info_count": len(infos),
+        "ok_count": len(oks),
+        "issue_count": len(errors) + len(warns),
+        "key_findings": key_findings,
+        "evidence_count": len(res.get("evidence") or []),
+        "finding_count": len(findings),
+    }
+
+
+def summarize_checks(entries: list, device_id: str = "local") -> dict:
+    """从累计报告记录中提取指定设备各体检模块最近一次结果，生成可折叠摘要列表所需数据。"""
+    did = str(device_id or "local").strip() or "local"
+    latest: dict[str, tuple] = {}
+    for e in entries or []:
+        if not isinstance(e, dict) or e.get("kind") != "check":
+            continue
+        res = e.get("result") if isinstance(e.get("result"), dict) else {}
+        mid = str(res.get("module") or "")
+        if mid not in _MODULE_MAP:
+            continue
+        edid = str(e.get("device_id") or "").strip() or "local"
+        if edid != did:
+            continue
+        ts = str(res.get("generated_at") or e.get("time") or "")
+        prev = latest.get(mid)
+        if prev is None or ts >= prev[0]:
+            latest[mid] = (ts, res)
+    items: list[dict] = []
+    for m in CHECK_MODULES:
+        row = {"id": m["id"], "name": m["name"], "category": m["category"], "icon": m["icon"],
+               "ran": False, "score": None, "level": "", "summary": "", "issue_count": 0,
+               "error_count": 0, "warn_count": 0, "generated_at": "", "device": {}}
+        if m["id"] in latest:
+            ts, res = latest[m["id"]]
+            card = check_summary_card(res)
+            row.update({"ran": True, "score": card["score"], "level": card["level"],
+                        "summary": card["summary"], "issue_count": card["issue_count"],
+                        "error_count": card["error_count"], "warn_count": card["warn_count"],
+                        "generated_at": ts, "device": res.get("device") or {}})
+        items.append(row)
+    ran = [it for it in items if it["ran"]]
+    avg = round(sum(it["score"] for it in ran) / float(len(ran)), 1) if ran else None
+    error_total = sum(it["error_count"] for it in ran)
+    warn_total = sum(it["warn_count"] for it in ran)
+    issue_total = error_total + warn_total
+    low_count = sum(1 for it in ran if it["score"] < 65)
+    if not ran:
+        text = "尚未体检"
+    else:
+        text = "已体检 %d/%d 项，平均健康度 %s，%s" % (
+            len(ran), len(items), avg,
+            ("发现 %d 项需关注（严重 %d / 注意 %d）" % (issue_total, error_total, warn_total))
+            if issue_total else "未发现明显问题")
+    overall = {
+        "checked": len(ran), "total": len(items), "avg_score": avg,
+        "issue_count": issue_total, "error_count": error_total, "warn_count": warn_total,
+        "low_count": low_count, "last": max((it["generated_at"] for it in ran), default=""),
+        "text": text,
+    }
+    return {"device_id": did, "items": items, "overall": overall}

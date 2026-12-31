@@ -220,7 +220,7 @@ namespace WindowsAIAssistant.Native
         private sealed class ReasonRecord { internal FeedSection Part; internal readonly StringBuilder Text=new StringBuilder(); internal bool Live, Expanded; }
         private readonly List<ReasonRecord> reasons=new List<ReasonRecord>(); private ReasonRecord currentReason;
         private readonly List<Tuple<string,FeedSection>> toolSections=new List<Tuple<string,FeedSection>>();
-        private bool gotFinal, gotError;
+        private bool gotFinal, gotError, toolTagShown;
 
         private static string Mime(string path)
         {
@@ -288,7 +288,7 @@ namespace WindowsAIAssistant.Native
         {
             bool attachment=String.IsNullOrEmpty(source),isScreenshot=source=="screenshot",isFile=source=="file";
             string openPath=File.Exists(actualPath)?actualPath:path;
-            string badge=attachment?"图片附件":isScreenshot?"屏幕截屏":"读取图片";
+            string badge=attachment?"图片附件":isScreenshot?"截图 · 屏幕截屏":"图片 · 读取图片";
             int badgeFg=isFile?13:3,badgeBg=isFile?14:4;
             string fileName=Path.GetFileName(String.IsNullOrEmpty(name)?openPath:name);
             string subject=attachment?fileName:(String.IsNullOrWhiteSpace(device)?(remote?"远程设备":"本机"):device);
@@ -312,7 +312,8 @@ namespace WindowsAIAssistant.Native
             feed.Add(fragment,()=>OpenImagePreview(path,actualPath));
             if(!String.IsNullOrWhiteSpace(actualPath))
             {
-                feed.Add(Rtf.ActionStart("打开图片"),()=>OpenOriginal(openPath));
+                feed.Add(Rtf.ActionStart("查看原图"),()=>OpenImagePreview(path,actualPath));
+                feed.Add(Rtf.ActionNext("打开图片"),()=>OpenOriginal(openPath));
                 feed.Add(Rtf.ActionNext("复制路径",true),()=>{try{Clipboard.SetText(actualPath);SetStatus("已复制图片路径");}catch{}});
             }
         }
@@ -361,6 +362,53 @@ namespace WindowsAIAssistant.Native
         private void OnSendButtonClick(){if(chatBusy)Observe(StopChat());else Observe(SendChat(false));}
         private async Task StopChat(){if(!chatBusy)return;string rid=chatRequestId;try{sendButton.Text="正在停止…";}catch{}try{await backend.Post("/api/chat/stop",J.Make("request_id",rid));}catch{}}
         private void AddRetryLink(){feed.Add(Rtf.ActionParagraph("重试上一条"),()=>{if(!chatBusy)Observe(SendChat(true));});}
+        private void AddAnswerActions(List<Dictionary<string,object>> actions)
+        {
+            if(actions==null||actions.Count==0)return;
+            var valid=new List<Dictionary<string,object>>();
+            foreach(var a in actions){if(a!=null&&J.Str(a,"type").Length>0)valid.Add(a);}
+            if(valid.Count==0)return;
+            feed.Add(Rtf.TypeChip("可用操作",2,6));
+            for(int i=0;i<valid.Count;i++)
+            {
+                Dictionary<string,object> a=valid[i];
+                string label=J.Str(a,"label",J.Str(a,"type"));
+                if(i==0)feed.Add(Rtf.ActionStart(label),()=>HandleAnswerAction(a));
+                else feed.Add(Rtf.ActionNext(label,i==valid.Count-1),()=>HandleAnswerAction(a));
+            }
+        }
+        private void HandleAnswerAction(Dictionary<string,object> act)
+        {
+            string type=J.Str(act,"type");try
+            {
+                if(type=="copy_command"){string text=J.Str(act,"text");if(text.Length==0)return;Clipboard.SetText(text);SetStatus(J.Str(act,"label")=="复制修改命令"?"已复制修改命令":"已复制命令");}
+                else if(type=="open_path")
+                {
+                    string path=J.Str(act,"path");if(path.Length==0)return;
+                    if(File.Exists(path)){Process.Start(new ProcessStartInfo("explorer.exe","/select,\""+path+"\""){UseShellExecute=true});SetStatus("已打开路径："+path);}
+                    else if(Directory.Exists(path)){Process.Start(new ProcessStartInfo("explorer.exe","\""+path+"\""){UseShellExecute=true});SetStatus("已打开路径："+path);}
+                    else SetStatus("路径不存在："+path,true);
+                }
+                else if(type=="view_image")
+                {
+                    string path=J.Str(act,"path"),data=J.Str(act,"data");
+                    if(path.Length==0||!File.Exists(path)){if(data.Length>0){try{path=SaveEventImage(data);}catch{}}}
+                    if(path.Length>0&&File.Exists(path))OpenImagePreview(path,path);else SetStatus("图片文件不存在",true);
+                }
+                else if(type=="recheck"){string mid=J.Str(act,"module");if(mid.Length>0)Observe(RunCheck(mid));}
+                else if(type=="quick_tool"){string target=J.Str(act,"target");if(target.Length>0)Observe(AddQuickToolFromAnswer(J.Str(act,"name"),target,J.Str(act,"kind")));}
+            }
+            catch(Exception ex){SetStatus("操作失败："+ex.Message,true);}
+        }
+        private async Task AddQuickToolFromAnswer(string name,string target,string kind)
+        {
+            try
+            {
+                Dictionary<string,object> r=await backend.Post("api/quick-tools/add",J.Make("name",name??"","target",target??"","kind",kind??""));
+                SetStatus("已创建快捷工具："+J.Str(J.Map(r,"tool"),"name",target));
+            }
+            catch(Exception ex){ShowNotice(this,"创建快捷工具失败",ex.Message);}
+        }
         private async Task SendChat(bool retry = false)
         {
             if(!ready||chatBusy)return;if(attaching>0){SetStatus("附件正在读取，请稍候",true);return;}
@@ -372,7 +420,8 @@ namespace WindowsAIAssistant.Native
             if(!retry){attachments.Clear();RenderAttachments();input.Clear();lastChatDevice=device;}
             chatReloadSeq++;StartFeed();chatBusy=true;activeWork++;chatRequestId=Guid.NewGuid().ToString("N");sendButton.Text="停止";sendButton.AccessibleName="停止生成";
             if(!retry){if(text.Length>0)feed.Add(Rtf.UserMessage(text));else feed.Add(Rtf.UserParagraph("你",true));foreach(var a in files)if(a.IsImage)AddImageToFeed(a.Path,a.Name);else feed.Add(Rtf.Para(Rtf.Chip("文档附件",13,14)+" "+Rtf.Span(a.Name,1),20,70,45,120));}
-            feed.Add(Rtf.Para(Rtf.Span("Windows AI助手",3,true)+"  "+Rtf.Span("· "+J.Str(J.Map(config,"llm"),"model"),2),22,45,150,0,0,0,280));gotFinal=false;gotError=false;chatStopped=false;streamPart=null;streamText.Clear();currentReason=null;toolSections.Clear();
+            feed.Add(Rtf.TypeChip("助手回答",3,4));
+            feed.Add(Rtf.Para(Rtf.Span("Windows AI助手",3,true)+"  "+Rtf.Span("· "+J.Str(J.Map(config,"llm"),"model"),2),22,45,150,0,0,0,280));gotFinal=false;gotError=false;toolTagShown=false;chatStopped=false;streamPart=null;streamText.Clear();currentReason=null;toolSections.Clear();
             streamTimer.Tick-=OnStreamTick;streamTimer.Tick+=OnStreamTick;streamTimer.Start();SetStatus("正在分析…");
             try
             {
@@ -407,11 +456,11 @@ namespace WindowsAIAssistant.Native
                         if(currentReason==null){var reason=new ReasonRecord{Live=true,Expanded=true};reason.Part=feed.Add("",()=>{reason.Expanded=!reason.Expanded;RenderReason(reason);});reasons.Add(reason);currentReason=reason;}
                         currentReason.Text.Append(J.Str(ev,"text"));if(!hideThinking.Checked)RenderReason(currentReason);SetStatus("深度思考中…（"+currentReason.Text.Length+" 字）");break;
                     case "assistant_delta":FinishReason();if(streamPart==null){streamPart=feed.Add(Rtf.StreamCardStart());streamText.Clear();}string text=J.Str(ev,"text");streamText.Append(text);feed.Extend(streamPart,text,1,true);SetStatus("正在生成回答…");break;
-                    case "tool_start":FinishReason();if(streamPart!=null){string preamble=streamText.ToString();if(!String.IsNullOrWhiteSpace(preamble))feed.Replace(streamPart,Rtf.PreambleCard(preamble));else feed.Replace(streamPart,"");streamPart=null;streamText.Clear();}string label=J.Str(ev,"label",J.Str(ev,"name","工具"));var tool=feed.Add(Rtf.ToolStatus(label,"",false,true));toolSections.Add(Tuple.Create(label,tool));SetStatus("正在查询："+label);break;
-                    case "tool_end":string toolLabel=J.Str(ev,"label",J.Str(ev,"name","工具"));int i=toolSections.FindLastIndex(t=>t.Item1==toolLabel);if(i<0&&toolSections.Count>0)i=toolSections.Count-1;if(i>=0){var t=toolSections[i];toolSections.RemoveAt(i);feed.Replace(t.Item2,Rtf.ToolStatus(toolLabel,J.Str(ev,"summary",J.Bool(ev,"ok")?"完成":"失败"),J.Bool(ev,"ok"),false));}SetStatus("正在分析证据…");break;
+                    case "tool_start":FinishReason();if(streamPart!=null){string preamble=streamText.ToString();if(!String.IsNullOrWhiteSpace(preamble))feed.Replace(streamPart,Rtf.PreambleCard(preamble));else feed.Replace(streamPart,"");streamPart=null;streamText.Clear();}if(!toolTagShown){feed.Add(Rtf.TypeChip("工具步骤",2,6));toolTagShown=true;}string label=J.Str(ev,"label",J.Str(ev,"name","工具"));var tool=feed.Add(Rtf.ToolStatus(label,"",false,true));toolSections.Add(Tuple.Create(label,tool));SetStatus("正在查询："+label);break;
+                    case "tool_end":string toolLabel=J.Str(ev,"label",J.Str(ev,"name","工具"));int i=toolSections.FindLastIndex(t=>t.Item1==toolLabel);if(i<0&&toolSections.Count>0)i=toolSections.Count-1;if(i>=0){var t=toolSections[i];toolSections.RemoveAt(i);feed.Replace(t.Item2,Rtf.ToolStatus(toolLabel,J.Str(ev,"summary",J.Bool(ev,"ok")?"完成":"失败"),J.Bool(ev,"ok"),false));}var evidence=J.Map(ev,"evidence");if(evidence.Count>0){feed.Add(Rtf.EvidenceCard(J.Str(evidence,"title",toolLabel),J.Bool(evidence,"ok",true),J.Str(evidence,"summary"),J.List(evidence,"items")));AddAnswerActions(J.List(evidence,"actions"));}SetStatus("正在分析证据…");break;
                     case "proposal":var f=J.Map(ev,"fix");string id=J.Str(f,"id");feed.Add(Rtf.ProposalLine(J.Str(f,"title"),feed.TextWidthTwips),()=>ShowProposal(id));Observe(RefreshFixes(true));break;
                     case "image":if(J.Str(ev,"data").Length>0){string path=SaveEventImage(J.Str(ev,"data"));AddImageToFeed(path,J.Str(ev,"name"),J.Str(ev,"path"),J.Str(ev,"source"),J.Str(ev,"device"),J.Str(ev,"source_path"),J.Int(ev,"width"),J.Int(ev,"height"),J.Bool(ev,"remote"));}break;
-                    case "final":FinishReason();string markdown=J.Str(ev,"content");if(streamPart==null)feed.AddMarkdown(markdown,true);else feed.ReplaceMarkdown(streamPart,markdown,true);streamPart=null;streamText.Clear();gotFinal=true;break;
+                    case "final":FinishReason();string markdown=J.Str(ev,"content");if(streamPart==null)feed.AddMarkdown(markdown,true);else feed.ReplaceMarkdown(streamPart,markdown,true);streamPart=null;streamText.Clear();gotFinal=true;AddAnswerActions(J.List(ev,"actions"));break;
                     case "cancelled":FinishReason();string partialText=J.Str(ev,"content");if(streamPart==null){if(partialText.Length>0)feed.AddMarkdown(partialText,true);}else{if(partialText.Length>0)feed.ReplaceMarkdown(streamPart,partialText,true);else feed.Replace(streamPart,"");streamPart=null;streamText.Clear();}feed.Add(Rtf.CancelledCard("已停止生成"+(J.Bool(ev,"partial")?"（保留以上已输出内容）":"")));gotFinal=true;chatStopped=true;SetStatus("已停止生成");break;
                     case "error":gotError=true;FinishReason();string emsg=J.Str(ev,"message","未知错误");feed.Add(Rtf.ErrorCard("排查中断："+emsg));AddRetryLink();SetStatus("排查中断："+emsg,true);break;
                 }
@@ -427,7 +476,7 @@ namespace WindowsAIAssistant.Native
         // v3.0.54：每台主机独立的 AI 诊断会话——切换主机时重新加载该主机自己的对话历史
         private void ShowChatHistory(Dictionary<string,object> view)
         {
-            reasons.Clear();currentReason=null;streamPart=null;streamText.Clear();toolSections.Clear();gotFinal=false;gotError=false;chatStopped=false;
+            reasons.Clear();currentReason=null;streamPart=null;streamText.Clear();toolSections.Clear();gotFinal=false;gotError=false;toolTagShown=false;chatStopped=false;
             var raw=view==null?null:J.Get(view,"messages") as System.Collections.IEnumerable;bool hasMessages=false;
             if(raw!=null)foreach(object item in raw){var m=item as Dictionary<string,object>;if(m==null)continue;string role=J.Str(m,"role"),text=J.Str(m,"text").Trim();if((role=="user"||role=="assistant")&&text.Length>0){hasMessages=true;break;}}
             if(!hasMessages){RenderWelcome();return;}

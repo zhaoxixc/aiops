@@ -18,6 +18,11 @@
     modules: [],
     activeCat: '全部',
     checkRunning: {},
+    checkLast: {},
+    checkSummary: null,
+    checkCollapsed: false,
+    reportFormat: 'md',
+    sshTransfer: null,
     fixes: [],
     lastFixesJson: '',
     fixStatusMap: {},
@@ -352,13 +357,15 @@
     while (i < lines.length) {
       const line = lines[i];
 
-      // 代码块
+      // 代码块（附「复制」按钮，复制命令更顺手）
       if (/^\s*```/.test(line)) {
         const buf = [];
+        const lang = String(line || '').replace(/^\s*```/, '').trim();
         i++;
         while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i++; }
         i++;
-        out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
+        out.push('<div class="code-wrap"><button type="button" class="code-copy" data-copy-code title="复制代码块内容">复制</button>' +
+          '<pre><code' + (lang ? ' class="lang-' + esc(lang) + '"' : '') + '>' + esc(buf.join('\n')) + '</code></pre></div>');
         continue;
       }
 
@@ -672,6 +679,7 @@
     // 立即清空上一台主机的对话视图，再异步加载新主机的独立历史，避免短暂显示或误用上一台主机内容
     renderWelcome();
     loadChatHistory(id);
+    loadCheckSummary();
     return true;
   }
 
@@ -700,6 +708,7 @@
         toast('远程设备已不在列表中，已切回本机');
         renderWelcome();
         loadChatHistory('local');
+        loadCheckSummary();
       }
       list.forEach((d) => {
         if (d.disconnected) return;
@@ -882,20 +891,75 @@
   /* ============================================================
      左栏：一键体检
      ============================================================ */
+  function checkScoreClass(score) {
+    const n = Number(score || 0);
+    return n >= 85 ? 'good' : (n >= 65 ? 'mid' : 'low');
+  }
+
+  function updateCheckOverall() {
+    const el = $('#checkOverall');
+    if (!el) return;
+    const sum = state.checkSummary && state.checkSummary.overall;
+    if (sum && sum.checked) {
+      el.textContent = '已检 ' + sum.checked + '/' + sum.total + ' · 均分 ' + sum.avg_score +
+        (sum.issue_count ? (' · 关注 ' + sum.issue_count + ' 项') : ' · 正常');
+    } else {
+      el.textContent = '只读检查';
+    }
+  }
+
+  async function loadCheckSummary() {
+    try {
+      const r = await api('/api/checks/summary?device_id=' + encodeURIComponent(activeDeviceIdForApi()));
+      if (!r || !Array.isArray(r.items)) return;
+      const map = {};
+      r.items.forEach((it) => { if (it && it.id && it.ran) map[it.id] = it; });
+      state.checkLast = map;
+      state.checkSummary = { overall: r.overall || null, items: r.items };
+      renderCheckList();
+    } catch (e) { /* 忽略体检摘要读取失败 */ }
+  }
+
+  function setCheckCollapsed(collapsed, persist) {
+    state.checkCollapsed = !!collapsed;
+    if (persist !== false) saveUi({ check_collapsed: state.checkCollapsed });
+    renderCheckList();
+  }
+
   function renderCheckList() {
     const list = $('#checkList');
+    if (!list) return;
     list.innerHTML = '';
+    list.classList.toggle('collapsed', !!state.checkCollapsed);
+    const toggle = $('#btnCheckToggle');
+    if (toggle) {
+      toggle.textContent = state.checkCollapsed ? '展开' : '收起';
+      toggle.title = state.checkCollapsed ? '展开体检模块列表' : '收起为体检摘要列表（仅显示名称、健康度与问题数）';
+    }
     const mods = state.modules.filter((m) => state.activeCat === '全部' || m.category === state.activeCat);
     for (const m of mods) {
       const btn = document.createElement('button');
-      btn.className = 'check-item' + (state.checkRunning[m.id] ? ' running' : '');
+      btn.type = 'button';
+      const last = state.checkLast && state.checkLast[m.id];
+      btn.className = 'check-item' + (state.checkRunning[m.id] ? ' running' : '') + (state.checkCollapsed ? ' summary-only' : '');
       btn.dataset.id = m.id;
+      let badge = '';
+      if (state.checkRunning[m.id]) {
+        badge = '<span class="check-badge running">检测中…</span>';
+      } else if (last) {
+        const sc = Number(last.score || 0);
+        badge = '<span class="check-badge ' + checkScoreClass(sc) + '">' + sc + ' 分' +
+          (Number(last.issue_count || 0) ? (' · ' + Number(last.issue_count) + ' 项') : '') + '</span>';
+      } else if (state.checkCollapsed) {
+        badge = '<span class="check-badge muted">未检测</span>';
+      }
       btn.innerHTML = '<span class="check-ico"><svg class="ico"><use href="#i-' + esc(m.icon) + '"/></svg></span>' +
         '<span class="check-text"><span class="check-name">' + esc(m.name) + '</span>' +
-        '<div class="check-desc">' + esc(m.desc) + '</div></span>';
+        '<div class="check-desc">' + esc(m.desc) + '</div></span>' + badge;
       btn.addEventListener('click', () => runCheck(m.id));
       list.appendChild(btn);
     }
+    updateCheckOverall();
   }
 
   async function runCheck(id) {
@@ -909,9 +973,11 @@
     switchTab('chat');
     state.checkRunning[id] = true;
     renderCheckList();
+    let succeeded = false;
 
     const card = document.createElement('div');
     card.className = 'check-card loading';
+    card.dataset.kind = 'check';
     card.innerHTML = '<span class="spinner"></span><span>正在检测「' + esc(meta.name) + '」，只读采集' + esc(where) + '数据，请稍候…</span>';
     feedAppend(card);
 
@@ -921,7 +987,14 @@
       });
       if (r && r.ok && r.result) {
         card.className = 'check-card';
-        card.innerHTML = renderCheckCardHtml(r.result);
+        card.innerHTML = renderCheckCardHtml(r.result, r.summary_card);
+        const sc = r.summary_card || {};
+        state.checkLast[id] = {
+          id: id, name: meta.name, score: Number(r.result.score || sc.score || 0),
+          issue_count: Number(sc.issue_count || 0), summary: sc.summary || r.result.summary || '',
+          generated_at: r.result.generated_at || '', level: sc.level || checkScoreClass(r.result.score),
+        };
+        succeeded = true;
       } else {
         throw new Error((r && r.error) || '检测失败');
       }
@@ -931,6 +1004,7 @@
     } finally {
       state.checkRunning[id] = false;
       renderCheckList();
+      if (succeeded) loadCheckSummary();
       scrollFeed();
     }
   }
@@ -947,32 +1021,48 @@
     return m ? m.icon : 'heart';
   }
 
-  function renderCheckCardHtml(res) {
+  function renderCheckCardHtml(res, summaryCard) {
     const score = Number(res.score || 0);
-    const scoreCls = score >= 85 ? 'good' : (score >= 65 ? 'mid' : 'low');
-    const findings = (res.findings || []).map((f) =>
+    const scoreCls = checkScoreClass(score);
+    const findings = res.findings || [];
+    const errors = findings.filter((f) => f.level === 'error');
+    const warns = findings.filter((f) => f.level === 'warn');
+    const infos = findings.filter((f) => f.level === 'info');
+    const oks = findings.filter((f) => f.level === 'ok');
+    const keyFindings = (summaryCard && Array.isArray(summaryCard.key_findings) && summaryCard.key_findings.length)
+      ? summaryCard.key_findings : errors.concat(warns).slice(0, 3);
+    const findingHtml = (f) =>
       '<div class="finding ' + esc(f.level) + '">' +
         '<svg class="ico"><use href="#i-' + levelIcon(f.level) + '"/></svg>' +
         '<div><div class="f-title">' + esc(f.title) + '</div>' +
         (f.detail ? '<div class="f-detail">' + esc(f.detail) + '</div>' : '') +
-        '</div></div>'
-    ).join('');
+        '</div></div>';
+    const keyHtml = keyFindings.map(findingHtml).join('');
+    const allHtml = findings.map(findingHtml).join('');
     const ev = res.evidence || [];
     const rows = ev.map((e) => '<tr><td>' + esc(e.item) + '</td><td>' + esc(e.value) + '</td></tr>').join('');
     const time = (res.generated_at || '').slice(11, 16);
     const devChip = (res.device && res.device.remote)
       ? '<span class="dev-chip">远程 · ' + esc(res.device.name) + '</span>' : '';
+    const countChip = (cls, label, n) =>
+      '<span class="check-count ' + cls + (n ? '' : ' zero') + '">' + label + ' ' + n + '</span>';
     return '<div class="check-head">' +
-        '<div class="check-title"><svg class="ico"><use href="#i-' + esc(findIcon(res.module)) + '"/></svg>' + esc(res.name) + devChip + '</div>' +
+        '<div class="check-title"><span class="type-tag tag-check">体检摘要</span>' +
+        '<svg class="ico"><use href="#i-' + esc(findIcon(res.module)) + '"/></svg>' + esc(res.name) + devChip + '</div>' +
         '<div class="check-meta"><span class="score ' + scoreCls + '">健康度 ' + score + '</span>' +
         (time ? '<span class="muted small">' + esc(time) + '</span>' : '') + '</div>' +
       '</div>' +
       '<div class="check-summary">' + esc(res.summary || '') + '</div>' +
-      '<div class="findings">' + findings + '</div>' +
-      (rows ? '<details class="ev-details"><summary>查看实测证据（' + ev.length + ' 项）</summary>' +
-        '<div class="md-table-wrap"><table class="ev-table"><thead><tr><th>项目</th><th>实测结果</th></tr></thead><tbody>' +
-        rows + '</tbody></table></div></details>' : '') +
-      '<div class="check-foot"><button class="link-btn" data-recheck="' + esc(res.module) + '">重新检测</button></div>';
+      '<div class="check-counts">' + countChip('error', '严重', errors.length) + countChip('warn', '注意', warns.length) +
+        countChip('info', '提示', infos.length) + countChip('ok', '正常', oks.length) + '</div>' +
+      (keyHtml ? '<div class="findings findings-key">' + keyHtml + '</div>' : '') +
+      '<details class="ev-details check-details"><summary>查看完整结果（发现 ' + findings.length + ' 项 · 实测证据 ' + ev.length + ' 项）</summary>' +
+        (allHtml ? '<div class="findings findings-all">' + allHtml + '</div>' : '') +
+        (rows ? '<div class="md-table-wrap"><table class="ev-table"><thead><tr><th>项目</th><th>实测结果</th></tr></thead><tbody>' +
+        rows + '</tbody></table></div>' : '') +
+      '</details>' +
+      '<div class="check-foot"><button class="link-btn" data-copy-check="' + esc(res.module || '') + '">复制摘要</button>' +
+        '<button class="link-btn" data-recheck="' + esc(res.module) + '">重新检测</button></div>';
   }
 
   /* ============================================================
@@ -1151,8 +1241,14 @@
   function addUserMessage(text, files) {
     const el = document.createElement('div');
     el.className = 'msg user';
+    el.dataset.kind = 'user';
+    const roleHead = document.createElement('div');
+    roleHead.className = 'user-head';
+    roleHead.innerHTML = '<span class="type-tag tag-user">你</span>';
+    el.appendChild(roleHead);
     const bubble = document.createElement('div');
     bubble.className = 'user-bubble';
+    bubble.dataset.kind = 'user';
     if (text) bubble.textContent = text;
     const imgs = (files || []).filter((f) => f && f.kind === 'image' && f.url);
     const docs = (files || []).filter((f) => f && f.kind === 'document');
@@ -1187,32 +1283,39 @@
   function addAssistantShell() {
     const el = document.createElement('div');
     el.className = 'msg assistant';
+    el.dataset.kind = 'assistant';
     el.innerHTML =
       '<div class="msg-head">' +
         '<div class="avatar"><svg class="ico"><use href="#i-tool"/></svg></div>' +
         '<span class="msg-role">Windows AI助手</span>' +
         '<span class="msg-model">' + esc(((state.config || {}).llm || {}).model || '') + '</span>' +
       '</div>' +
-      '<div class="tool-steps"></div>' +
-      '<div class="proposal-list"></div>' +
+      '<div class="tool-steps" data-kind="tool-steps"></div>' +
+      '<div class="evidence-list" data-kind="evidence-list"></div>' +
+      '<div class="proposal-list" data-kind="proposal-list"></div>' +
       '<div class="reason-box" style="display:none">' +
         '<div class="reason-head">🧠 思考过程（展开）</div>' +
         '<div class="reason-body"></div>' +
       '</div>' +
       '<div class="pre-list"></div>' +
-      '<div class="md"></div>' +
+      '<div class="answer-head" style="display:none"><span class="type-tag tag-answer">助手回答</span></div>' +
+      '<div class="md" data-kind="assistant-answer"></div>' +
+      '<div class="answer-actions" data-kind="answer-actions"></div>' +
       '<div class="stream-text" style="display:none"></div>' +
       '<div class="thinking"><span class="spinner"></span><span class="thinking-text">正在分析…</span></div>';
     feedAppend(el);
     return {
       el: el,
       steps: el.querySelector('.tool-steps'),
+      evidence: el.querySelector('.evidence-list'),
       proposals: el.querySelector('.proposal-list'),
       reasonBox: el.querySelector('.reason-box'),
       reasonHead: el.querySelector('.reason-head'),
       reasonBody: el.querySelector('.reason-body'),
       pre: el.querySelector('.pre-list'),
+      answerHead: el.querySelector('.answer-head'),
       body: el.querySelector('.md'),
+      actions: el.querySelector('.answer-actions'),
       stream: el.querySelector('.stream-text'),
       thinking: el.querySelector('.thinking'),
       thinkingText: el.querySelector('.thinking-text'),
@@ -1222,9 +1325,95 @@
   function addToolChip(shell, label) {
     const chip = document.createElement('span');
     chip.className = 'tool-chip running';
+    chip.dataset.kind = 'tool';
     chip.innerHTML = '<span class="spinner"></span><span class="tc-label">' + esc(label) + '</span><span class="tc-sum">查询中…</span>';
     shell.steps.appendChild(chip);
     scrollFeed();
+  }
+
+  function renderAnswerActions(container, actions, scope) {
+    if (!container) return;
+    container.innerHTML = '';
+    const list = Array.isArray(actions) ? actions : [];
+    list.forEach((act, idx) => {
+      if (!act || !act.type) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ans-btn ans-' + String(act.type || '').replace(/_/g, '-');
+      btn.dataset.ansType = String(act.type || '');
+      btn.dataset.ansPayload = JSON.stringify({
+        type: act.type || '', text: act.text || '', path: act.path || '', data: act.data || '',
+        name: act.name || '', module: act.module || '', target: act.target || '', kind: act.kind || '',
+        title: act.title || '', label: act.label || '',
+      });
+      btn.dataset.ansId = String(act.id || (scope + '-' + idx));
+      let html = '<span class="ans-label">' + esc(act.label || act.type) + '</span>';
+      if (act.type === 'copy_command' && act.title) {
+        html += '<span class="ans-sub">' + esc(String(act.title).replace(/\s+/g, ' ').slice(0, 34)) + '</span>';
+      } else if (act.type === 'quick_tool' && act.name) {
+        html += '<span class="ans-sub">' + esc(String(act.name).slice(0, 30)) + '</span>';
+      } else if ((act.type === 'open_path' || act.type === 'view_image') && (act.title || act.name)) {
+        html += '<span class="ans-sub">' + esc(String(act.title || act.name).replace(/^.*[\\/]/, '').slice(0, 28)) + '</span>';
+      } else if (act.type === 'recheck' && act.name) {
+        html += '<span class="ans-sub">' + esc(String(act.name).slice(0, 24)) + '</span>';
+      }
+      btn.innerHTML = html;
+      btn.title = act.title || act.label || '';
+      container.appendChild(btn);
+    });
+  }
+
+  function addEvidenceCard(shell, ev) {
+    const holder = shell.evidence;
+    if (!holder || !ev) return;
+    const card = document.createElement('div');
+    card.className = 'evidence-card' + (ev.ok ? '' : ' fail');
+    card.dataset.kind = 'evidence';
+    const items = Array.isArray(ev.items) ? ev.items : [];
+    const rows = items.map((it) => '<tr><td>' + esc(it.item || '') + '</td><td>' + esc(it.value || '') + '</td></tr>').join('');
+    card.innerHTML = '<div class="evidence-head"><span class="type-tag tag-evidence">证据卡片</span>' +
+      '<span class="evidence-title">' + esc(ev.title || '工具实测') + '</span>' +
+      '<span class="evidence-state ' + (ev.ok ? 'ok' : 'fail') + '">' + (ev.ok ? '已完成' : '未通过') + '</span></div>' +
+      (ev.summary ? '<div class="evidence-summary">' + esc(ev.summary) + '</div>' : '') +
+      (rows ? '<div class="md-table-wrap"><table class="ev-table"><thead><tr><th>项目</th><th>实测结果</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '') +
+      (Array.isArray(ev.actions) && ev.actions.length ? '<div class="answer-actions evidence-actions"></div>' : '');
+    if (Array.isArray(ev.actions) && ev.actions.length) renderAnswerActions(card.querySelector('.evidence-actions'), ev.actions, 'evidence');
+    holder.appendChild(card);
+    scrollFeed();
+  }
+
+  async function handleAnswerAction(payloadText) {
+    let act = {};
+    try { act = JSON.parse(payloadText || '{}'); } catch (e) { return; }
+    const type = act.type;
+    if (type === 'copy_command') {
+      copyText(act.text || '', act.label === '复制修改命令' ? '修改命令已复制' : '命令已复制');
+    } else if (type === 'open_path') {
+      if (!act.path) return;
+      try {
+        await api('/api/open-path', { method: 'POST', body: { path: act.path } });
+        toast('已打开：' + act.path, 2200);
+      } catch (e) { toast('打开路径失败：' + (e.message || e), 3200); }
+    } else if (type === 'view_image') {
+      if (act.data) { previewImage(act.data); return; }
+      if (!act.path) return;
+      if (desktop) { nativePost('open-image', { path: act.path }); return; }
+      try {
+        await api('/api/open-path', { method: 'POST', body: { path: act.path } });
+        toast('已打开图片：' + act.path, 2200);
+      } catch (e) { toast('打开图片失败：' + (e.message || e), 3200); }
+    } else if (type === 'recheck') {
+      if (act.module) runCheck(act.module);
+    } else if (type === 'quick_tool') {
+      if (!act.target) return;
+      try {
+        const r = await api('/api/quick-tools/add', { method: 'POST', body: { name: act.name || '', target: act.target, kind: act.kind || '' } });
+        toolsState.items = Array.isArray(r && r.tools) ? r.tools : toolsState.items;
+        toolsState.page = toolsPageCount();
+        if (toolsState.loaded) toolsRender();
+        toast('已创建快捷工具：' + ((r && r.tool && r.tool.name) || act.name || act.target), 2600);
+      } catch (e) { toast('创建快捷工具失败：' + (e.message || e), 3400); }
+    }
   }
 
   function finishToolChip(shell, label, ok, summary, blocked) {
@@ -1254,6 +1443,7 @@
   function addProposalChip(shell, fix) {
     const chip = document.createElement('div');
     chip.className = 'proposal-chip';
+    chip.dataset.kind = 'proposal';
     chip.dataset.fixId = fix.id;
     chip.innerHTML = '<span class="pc-tag">待确认</span>' +
       '<span class="pc-text">已生成修改方案 · ' + esc(fix.title) + '</span>' +
@@ -1437,6 +1627,7 @@
           addToolChip(shell, ev.label || ev.name || '工具');
         } else if (ev.type === 'tool_end') {
           finishToolChip(shell, ev.label || ev.name || '工具', !!ev.ok, ev.summary, !!ev.blocked);
+          if (ev.evidence) addEvidenceCard(shell, ev.evidence);
           shell.thinkingText.textContent = '正在分析证据…';
         } else if (ev.type === 'proposal') {
           addProposalChip(shell, ev.fix);
@@ -1445,10 +1636,13 @@
           if (ev.data) {
             const card = document.createElement('div');
             card.className = 'image-card';
+            card.dataset.kind = ev.source === 'screenshot' ? 'screenshot' : 'image';
             const cap = document.createElement('div');
-            cap.style.cssText = 'font-size:12px;color:#6b7280;margin-bottom:6px;word-break:break-all';
-            cap.textContent = (ev.source === 'screenshot' ? '📸 屏幕截屏' : '🖼 读取图片')
-              + ' · ' + (ev.device || '本机') + (ev.name ? ' · ' + ev.name : '') + (ev.path ? ' · ' + ev.path : '');
+            cap.className = 'image-cap';
+            const kindLabel = ev.source === 'screenshot' ? '截图' : '图片';
+            cap.innerHTML = '<span class="type-tag tag-image">' + kindLabel + '</span> ' +
+              esc((ev.source === 'screenshot' ? '📸 屏幕截屏' : '🖼 读取图片')
+                + ' · ' + (ev.device || '本机') + (ev.name ? ' · ' + ev.name : '') + (ev.path ? ' · ' + ev.path : ''));
             const img = document.createElement('img');
             const blob = imageBlob(ev.data);
             const source = blob ? originalImageUrl(blob) : ev.data;
@@ -1465,15 +1659,28 @@
             card.appendChild(cap);
             card.appendChild(img);
             const imagePath = ev.path;
-            if (imagePath && desktop) {
-              const actions = document.createElement('div');
-              for (const [label, type] of [['打开图片', 'open-image'], ['复制路径', 'copy']]) {
-                const btn = document.createElement('button'); btn.className = 'link-btn'; btn.textContent = label;
-                btn.addEventListener('click', () => nativePost(type, type === 'copy' ? { text: imagePath } : { path: imagePath }));
-                actions.appendChild(btn);
+            const imgActions = document.createElement('div');
+            imgActions.className = 'image-actions';
+            const viewBtn = document.createElement('button');
+            viewBtn.type = 'button';
+            viewBtn.className = 'link-btn';
+            viewBtn.textContent = '查看原图';
+            viewBtn.addEventListener('click', () => previewImage(img.dataset.original, img.src));
+            imgActions.appendChild(viewBtn);
+            if (imagePath) {
+              const copyBtn = document.createElement('button');
+              copyBtn.type = 'button'; copyBtn.className = 'link-btn'; copyBtn.textContent = '复制路径';
+              copyBtn.addEventListener('click', () => copyText(imagePath, '路径已复制'));
+              imgActions.appendChild(copyBtn);
+              if (desktop) {
+                for (const [label, type] of [['打开图片', 'open-image']]) {
+                  const btn = document.createElement('button'); btn.className = 'link-btn'; btn.textContent = label;
+                  btn.addEventListener('click', () => nativePost(type, { path: imagePath }));
+                  imgActions.appendChild(btn);
+                }
               }
-              card.appendChild(actions);
             }
+            card.appendChild(imgActions);
             shell.el.insertBefore(card, shell.thinking);
             scrollFeed();
           }
@@ -1481,6 +1688,8 @@
           collapseReason();
           resetStream();
           shell.body.innerHTML = mdToHtml(ev.content || '');
+          if (shell.answerHead) shell.answerHead.style.display = '';
+          renderAnswerActions(shell.actions, ev.actions || [], 'answer');
           gotFinal = true;
         } else if (ev.type === 'cancelled') {
           gotCancelled = true;
@@ -1489,6 +1698,7 @@
           if (ev.content) {
             resetStream();
             shell.body.innerHTML = mdToHtml(ev.content);
+            if (shell.answerHead) shell.answerHead.style.display = '';
           }
           const note = document.createElement('div');
           note.className = 'stream-cancelled';
@@ -4331,6 +4541,7 @@
         const msg = info.message || ('已上传 ' + files.length + ' 个文件到 ' + dir);
         sshSetStatus(msg, 'ok');
         toast(msg, 3000);
+        if (tr.id) api('/api/ssh/transfer/release', { method: 'POST', body: { id: tr.id } }).catch(() => {});
       }
     } catch (e) {
       sshSetStatus('上传失败：' + (e.message || e), 'err');
@@ -4348,28 +4559,176 @@
     await sshUploadFiles(files, 'drop');
   }
 
+  function sshFmtBytes(n) {
+    let v = Number(n || 0);
+    if (!isFinite(v) || v < 0) v = 0;
+    if (v < 1024) return Math.round(v) + ' B';
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    for (const u of units) {
+      v /= 1024;
+      if (v < 1024 || u === 'TB') return v.toFixed(1) + ' ' + u;
+    }
+    return v.toFixed(1) + ' TB';
+  }
+
+  function sshFmtEta(sec) {
+    if (sec === null || sec === undefined || !isFinite(Number(sec))) return '';
+    const s = Math.max(0, Math.round(Number(sec)));
+    if (s >= 3600) {
+      return Math.floor(s / 3600) + ':' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function sshShowTransferBar(info, opts) {
+    opts = opts || {};
+    const bar = $('#sshTransferBar');
+    const fill = $('#sshProgressFill');
+    const text = $('#sshProgressText');
+    const cancelBtn = $('#btnSshCancelTransfer');
+    const resumeBtn = $('#btnSshResumeTransfer');
+    const p = (info && info.progress) || {};
+    const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+    if (!bar) return;
+    bar.classList.remove('hidden');
+    bar.classList.toggle('done', opts.state === 'done');
+    bar.classList.toggle('fail', opts.state === 'error' || opts.state === 'cancelled');
+    if (fill) fill.style.width = pct + '%';
+    if (text) text.textContent = opts.text || '';
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !opts.cancelling);
+    if (resumeBtn) {
+      const canResume = !!opts.resume && !!(info && info.id);
+      resumeBtn.classList.toggle('hidden', !canResume);
+      if (canResume) resumeBtn.dataset.tid = String(info.id);
+    }
+  }
+
+  function sshHideTransferResume() {
+    const resumeBtn = $('#btnSshResumeTransfer');
+    if (resumeBtn) { resumeBtn.classList.add('hidden'); resumeBtn.dataset.tid = ''; }
+  }
+
+  function sshProgressLine(info) {
+    const p = (info && info.progress) || {};
+    const verb = (info && info.direction) === 'download' ? '下载' : '上传';
+    const pct = Math.max(0, Math.min(100, Math.round(Number(p.percent || 0))));
+    const bits = ['正在' + verb + ' ' + pct + '%'];
+    if (Number(p.total || 0) > 0) bits.push(sshFmtBytes(p.transferred) + ' / ' + sshFmtBytes(p.total));
+    if (Number(p.speed || 0) > 0) bits.push(sshFmtBytes(p.speed) + '/s');
+    if (p.eta !== null && p.eta !== undefined) bits.push('剩余 ' + sshFmtEta(p.eta));
+    if (p.files_total) bits.push('文件 ' + Number(p.files_done || 0) + '/' + Number(p.files_total));
+    if (p.current) bits.push(String(p.current));
+    if (p.resumed_from || p.resumed_files) {
+      bits.push('续传自 ' + (p.resumed_files ? (p.resumed_files + ' 个已完成文件') : sshFmtBytes(p.resumed_from)));
+    }
+    return bits.join(' · ');
+  }
+
+  async function sshCancelActiveTransfer() {
+    const tr = state.sshTransfer;
+    if (!tr || !tr.id) return;
+    try {
+      await api('/api/ssh/transfer/cancel', { method: 'POST', body: { id: tr.id } });
+      toast('已取消文件传输（可点击「续传」继续）', 3000);
+    } catch (e) { toast('取消传输失败：' + (e.message || e), 3200); }
+  }
+
   async function sshWaitTransfer(tid, direction) {
     const verb = direction === 'upload' ? '上传' : '下载';
     if (!tid) throw new Error(verb + '任务创建失败');
     let info = null;
+    state.sshTransfer = { id: tid, direction: direction };
+    sshHideTransferResume();
     const deadline = Date.now() + 30 * 60 * 1000;
     while (Date.now() < deadline) {
       const r = await api('/api/ssh/transfer/status?id=' + encodeURIComponent(tid));
       info = (r && r.transfer) || null;
       if (!info) throw new Error(verb + '任务不存在');
       if (info.state !== 'running') break;
-      sshSetStatus('正在' + verb + '… ' + (info.items && info.items.length ? String(info.items[0]) : ''), 'warn');
+      const line = sshProgressLine(info);
+      sshSetStatus(line, 'warn');
+      sshShowTransferBar(info, { text: line, cancelling: true });
       await new Promise((resolve) => setTimeout(resolve, 220));
     }
-    if (!info || info.state === 'running') throw new Error(verb + '超时');
+    state.sshTransfer = null;
+    if (!info || info.state === 'running') {
+      sshShowTransferBar(info, { text: verb + '超时', state: 'error' });
+      throw new Error(verb + '超时');
+    }
     if (info.state !== 'done') {
       const msg = info.error || info.message || (verb + '失败');
-      sshSetStatus(verb + '失败：' + msg, 'err');
-      toast(verb + '失败：' + msg, 4000);
-      api('/api/ssh/transfer/release', { method: 'POST', body: { id: tid } }).catch(() => {});
+      const canResume = !!(info.resumable || (info.progress && info.progress.resumable));
+      sshSetStatus(verb + '失败：' + msg + (canResume ? '（可点击「续传」继续）' : ''), 'err');
+      toast(verb + '失败：' + msg + (canResume ? '，可点击「续传」继续' : ''), 4200);
+      const p = info.progress || {};
+      sshShowTransferBar(info, {
+        text: verb + '已中断 ' + Math.round(Number(p.percent || 0)) + '%：' + msg,
+        state: info.state === 'cancelled' ? 'cancelled' : 'error',
+        resume: canResume, cancelling: false,
+      });
+      if (!canResume) api('/api/ssh/transfer/release', { method: 'POST', body: { id: tid } }).catch(() => {});
       return null;
     }
+    const doneLine = (info.progress && info.progress.total) ? ('已完成 ' + sshFmtBytes(info.progress.total)) : '已完成';
+    sshShowTransferBar(info, { text: verb + '完成 · ' + doneLine, state: 'done' });
+    setTimeout(() => { const bar = $('#sshTransferBar'); if (bar) bar.classList.add('hidden'); }, 1600);
     return info;
+  }
+
+  async function sshSaveDownloaded(tid, info) {
+    const files = (info && info.files) || [];
+    let url = '';
+    let fallback = '';
+    if (files.length === 1) {
+      url = '/api/ssh/transfer/file?id=' + encodeURIComponent(tid) + '&name=' + encodeURIComponent(String(files[0].name || ''));
+      fallback = String(files[0].name || '').split('/').pop() || 'download.bin';
+    } else {
+      url = '/api/ssh/transfer/archive?id=' + encodeURIComponent(tid);
+      fallback = 'ssh-download.zip';
+    }
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); msg = (j && j.error) || msg; } catch (e2) { /* ignore */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    let name = fallback;
+    try {
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+      if (m) name = decodeURIComponent(m[1]);
+    } catch (e3) { /* ignore */ }
+    sshTriggerDownload(blob, name);
+    const msg = files.length === 1 ? ('已下载：' + name) : ('已下载 ' + files.length + ' 个文件（压缩包）：' + name);
+    sshSetStatus(msg, 'ok');
+    toast(msg, 3200);
+  }
+
+  async function sshResumeTransfer() {
+    const btn = $('#btnSshResumeTransfer');
+    const tid = String((btn && btn.dataset.tid) || '');
+    if (!tid) return;
+    try {
+      sshSetStatus('正在续传上次中断的传输…', 'warn');
+      const r = await api('/api/ssh/transfer/resume', { method: 'POST', body: { id: tid } });
+      const tr = (r && r.transfer) || {};
+      if (!tr.id) throw new Error('续传任务创建失败');
+      api('/api/ssh/transfer/release', { method: 'POST', body: { id: tid } }).catch(() => {});
+      const resumed = await sshWaitTransfer(tr.id, tr.direction || 'upload');
+      if (!resumed) return;
+      if ((tr.direction || 'upload') === 'download') {
+        await sshSaveDownloaded(tr.id, resumed);
+      } else {
+        const msg = resumed.message || '续传完成';
+        sshSetStatus(msg, 'ok');
+        toast(msg, 3000);
+      }
+      api('/api/ssh/transfer/release', { method: 'POST', body: { id: tr.id } }).catch(() => {});
+    } catch (e) {
+      sshSetStatus('续传失败：' + (e.message || e), 'err');
+      toast('续传失败：' + (e.message || e), 3600);
+    }
   }
 
   async function sshPickDownload() {
@@ -4390,38 +4749,11 @@
       tid = String(tr.id || '');
       const info = await sshWaitTransfer(tid, 'download');
       if (!info) return;
-      const files = info.files || [];
-      let url = '';
-      let fallback = '';
-      if (files.length === 1) {
-        url = '/api/ssh/transfer/file?id=' + encodeURIComponent(tid) + '&name=' + encodeURIComponent(String(files[0].name || ''));
-        fallback = String(files[0].name || '').split('/').pop() || 'download.bin';
-      } else {
-        url = '/api/ssh/transfer/archive?id=' + encodeURIComponent(tid);
-        fallback = 'ssh-download.zip';
-      }
-      const res = await fetch(url, { headers: authHeaders() });
-      if (!res.ok) {
-        let msg = 'HTTP ' + res.status;
-        try { const j = await res.json(); msg = (j && j.error) || msg; } catch (e2) { /* ignore */ }
-        throw new Error(msg);
-      }
-      const blob = await res.blob();
-      let name = fallback;
-      try {
-        const cd = res.headers.get('Content-Disposition') || '';
-        const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-        if (m) name = decodeURIComponent(m[1]);
-      } catch (e3) { /* ignore */ }
-      sshTriggerDownload(blob, name);
-      const msg = files.length === 1 ? ('已下载：' + name) : ('已下载 ' + files.length + ' 个文件（压缩包）：' + name);
-      sshSetStatus(msg, 'ok');
-      toast(msg, 3200);
+      await sshSaveDownloaded(tid, info);
+      if (tid) api('/api/ssh/transfer/release', { method: 'POST', body: { id: tid } }).catch(() => {});
     } catch (e) {
       sshSetStatus('下载失败：' + (e.message || e), 'err');
       toast('下载失败：' + (e.message || e), 3800);
-    } finally {
-      if (tid) api('/api/ssh/transfer/release', { method: 'POST', body: { id: tid } }).catch(() => {});
     }
   }
 
@@ -7524,11 +7856,19 @@
     return '排障报告_' + tag + now.getFullYear() + p(now.getMonth() + 1) + p(now.getDate()) + '_' + p(now.getHours()) + p(now.getMinutes()) + '.md';
   }
 
+  function reportFormatValue() {
+    const el = $('#reportFormat');
+    const v = String((el && el.value) || state.reportFormat || 'md').toLowerCase();
+    state.reportFormat = (v === 'html' || v === 'pdf') ? v : 'md';
+    return state.reportFormat;
+  }
+
   async function downloadReport(scope) {
     const since = reportRangeSince();
     const dev = activeDevice();
+    const fmt = reportFormatValue();
     $('#reportModal').classList.add('hidden');
-    if (desktop) {
+    if (desktop && fmt === 'md') {
       nativePost('save-report', {
         scope: scope || 'all', device_id: activeDeviceIdForApi(), since: since,
         device_label: dev ? (dev.name || dev.host || '') : '本机',
@@ -7537,19 +7877,25 @@
     }
     try {
       let url = '/api/report?download=1&scope=' + encodeURIComponent(scope || 'all') +
-        '&device_id=' + encodeURIComponent(activeDeviceIdForApi());
+        '&device_id=' + encodeURIComponent(activeDeviceIdForApi()) + '&format=' + encodeURIComponent(fmt);
       if (since) url += '&since=' + encodeURIComponent(since);
       const res = await fetch(url, { headers: authHeaders() });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) {
+        let detail = 'HTTP ' + res.status;
+        try { const j = await res.json(); if (j && j.error) detail = j.error; } catch (e) { /* ignore */ }
+        throw new Error(detail);
+      }
       const blob = await res.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = reportExportFilename(scope || 'all', dev);
+      if (fmt !== 'md') a.download = a.download.replace(/\.md$/i, '.' + fmt);
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-      toast('报告已导出（Markdown 文件，可在浏览器下载目录打开）');
+      const fmtLabel = fmt === 'md' ? 'Markdown 文件' : (fmt === 'html' ? 'HTML 网页' : 'PDF 文档');
+      toast('报告已导出（' + fmtLabel + '，首页为诊断摘要，可在浏览器下载目录打开）');
     } catch (e) {
       toast('导出报告失败：' + (e.message || e), 4200);
     }
@@ -8161,13 +8507,33 @@
       $$('#checkFilters .chip').forEach((x) => x.classList.toggle('active', x === c));
       renderCheckList();
     }));
+    const checkToggle = $('#btnCheckToggle');
+    if (checkToggle) checkToggle.addEventListener('click', () => setCheckCollapsed(!state.checkCollapsed));
 
     initFeedScrollFollow();
 
-    // feed 内代理点击（重新检测 / 查看大图）
+    // feed 内代理点击（重新检测 / 复制摘要 / 代码块复制 / 回答内联操作 / 查看大图）
     $('#feed').addEventListener('click', (e) => {
       const re = e.target.closest('[data-recheck]');
       if (re) { runCheck(re.dataset.recheck); return; }
+      const cp = e.target.closest('[data-copy-check]');
+      if (cp) {
+        const card = cp.closest('.check-card');
+        const title = card && card.querySelector('.check-title') ? card.querySelector('.check-title').textContent.trim() : '';
+        const sum = card && card.querySelector('.check-summary') ? card.querySelector('.check-summary').textContent.trim() : '';
+        const score = card && card.querySelector('.score') ? card.querySelector('.score').textContent.trim() : '';
+        copyText(title + ' · ' + score + '：' + sum, '体检摘要已复制');
+        return;
+      }
+      const codeCopy = e.target.closest('[data-copy-code]');
+      if (codeCopy) {
+        const wrap = codeCopy.closest('.code-wrap');
+        const code = wrap && wrap.querySelector('pre code');
+        if (code) copyText(code.textContent || '', '命令已复制');
+        return;
+      }
+      const ans = e.target.closest('[data-ans-type]');
+      if (ans) { handleAnswerAction(ans.dataset.ansPayload || '{}'); return; }
       const img = e.target.closest('.user-images img');
       if (img) previewImage(img.dataset.original || img.src, img.src);
     });
@@ -8683,6 +9049,10 @@
     $('#btnSshExport').addEventListener('click', sshExportOutput);
     $('#btnSshUpload').addEventListener('click', sshPickUpload);
     $('#btnSshDownload').addEventListener('click', sshPickDownload);
+    const sshCancelBtn = $('#btnSshCancelTransfer');
+    if (sshCancelBtn) sshCancelBtn.addEventListener('click', sshCancelActiveTransfer);
+    const sshResumeBtn = $('#btnSshResumeTransfer');
+    if (sshResumeBtn) sshResumeBtn.addEventListener('click', sshResumeTransfer);
     const sshUploadInputEl = $('#sshUploadInput');
     if (sshUploadInputEl) sshUploadInputEl.addEventListener('change', () => { sshUploadPicked(sshUploadInputEl); });
     // AI 助手
@@ -9013,8 +9383,9 @@
       applyStatus(st);
       applyConfig(cfg);
       state.modules = (mods && mods.modules) || [];
-      renderCheckList();
       state.prefs = prefs || {};
+      state.checkCollapsed = !!state.prefs.check_collapsed;
+      renderCheckList();
       themeApply(state.prefs.theme || localStorage.getItem('itexe_theme') || 'default', false);
       try { notesSetSideCollapsed(localStorage.getItem('itexe_notes_side_collapsed') === '1'); } catch (e) { notesSetSideCollapsed(false); }
       state.cmdHistory = Array.isArray(state.prefs.cmd_history)
@@ -9035,6 +9406,7 @@
     }
     // Render saved device data before waiting for any remote network probes.
     await Promise.all([refreshDevices(false), refreshFixes(true)]);
+    loadCheckSummary();
     try {
       const [, recovery] = await Promise.all([
         loadChatHistory(activeDeviceIdForApi()),

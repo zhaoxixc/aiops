@@ -1352,13 +1352,30 @@ namespace WindowsAIAssistant.Native
 
         private void OpenReport()
         {
-            using (var dlg = SurfaceDialog("导出报告", 700, 552))
+            using (var dlg = SurfaceDialog("导出报告", 700, 590))
             {
+                reportFormatChoice = "md";
                 string current = ActiveDevice == null ? "本机" : J.Str(ActiveDevice, "name");
                 string currentShort = current.Length > 14 ? current.Substring(0, 13) + "…" : current;
-                var layout = Stack(20, 38, 6, 84, 6, 86, 6, 86, 6, 86, 6, 40, 6, 42);
-                var hero = DialogHero("导", "导出报告", "选择时间范围与导出范围，生成 Markdown（.md）排障报告；可仅导出本次诊断会话或按设备导出");
+                var layout = Stack(20, 38, 38, 84, 6, 86, 6, 86, 6, 86, 6, 40, 6, 42);
+                var hero = DialogHero("导", "导出报告", "选择格式、时间范围与导出范围，生成排障报告（首页含诊断摘要：设备信息、主要问题、处理结果、证据索引、时间轴）；支持 Markdown（.md）/ HTML（.html）/ PDF（.pdf）");
                 Place(layout, 0, hero);
+
+                // v3.0.58 增补：导出格式选择（Markdown / HTML / PDF 均含诊断摘要首页）
+                var formatCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "报告导出格式", Font = Theme.Normal };
+                formatCombo.Items.AddRange(new object[] { "Markdown 文档（.md，纯文本）", "HTML 网页（.html，含诊断摘要首页）", "PDF 文档（.pdf，含诊断摘要首页）" });
+                formatCombo.SelectedIndex = 0;
+                var formatRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.Background, Margin = new Padding(0), Padding = new Padding(0) };
+                formatRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                formatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
+                formatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 244));
+                formatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                formatRow.Controls.Add(new Label { Text = "导出格式", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Background, UseMnemonic = false }, 0, 0);
+                formatCombo.Dock = DockStyle.Fill; formatCombo.Margin = new Padding(0);
+                var formatShell = InputShell(formatCombo, 34); formatShell.Margin = new Padding(0, 2, 12, 2); formatRow.Controls.Add(formatShell, 1, 0);
+                formatRow.Controls.Add(new Label { Text = "三种格式均以「诊断摘要」作为首页，便于直接提交与归档", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Background, AutoEllipsis = true, UseMnemonic = false }, 2, 0);
+                formatCombo.SelectedIndexChanged += delegate { reportFormatChoice = ReportFormatFromIndex(formatCombo.SelectedIndex); };
+                Place(layout, 2, formatRow);
 
                 var rangeCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "报告时间范围", Font = Theme.Normal };
                 rangeCombo.Items.AddRange(new object[] { "全部时间", "最近 7 天", "最近 30 天", "最近 90 天" });
@@ -1396,7 +1413,7 @@ namespace WindowsAIAssistant.Native
                 var card2 = OptionCard(null, "全部设备报告", "包含本机与所有远程设备在所选时间范围内的累计记录，按设备分组并附报告概览", allButton);
                 Place(layout, 9, card2);
 
-                var note = DialogText("报告会保存为 Markdown 文件，保存后自动打开所在位置；「当前会话」只包含本次诊断（自上次「新会话」以来）的记录；累计报告记录可在此按当前设备或全部范围清理。");
+                var note = DialogText("报告会按所选格式保存为 .md / .html / .pdf 文件（首页含诊断摘要，PDF 由本机 Edge / Chrome 生成），保存后自动打开所在位置；「当前会话」只包含本次诊断（自上次「新会话」以来）的记录；累计报告记录可在此按当前设备或全部范围清理。");
                 note.Font = Theme.Small;
                 Place(layout, 11, note);
 

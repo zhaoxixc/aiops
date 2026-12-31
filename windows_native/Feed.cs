@@ -206,7 +206,7 @@ namespace WindowsAIAssistant.Native
         internal static string ProposalLine(string title, int widthTwips)
         {
             string value = title ?? "";
-            string prefix = "已生成修改方案 · ";
+            string prefix = "方案卡片 · 已生成修改方案 · ";
             string name = value.StartsWith("已生成修改方案：", StringComparison.Ordinal) ? value.Substring("已生成修改方案：".Length) : value;
             string right = "";
             if (widthTwips > 0)
@@ -234,6 +234,29 @@ namespace WindowsAIAssistant.Native
         internal static string EvidenceRow(string item, string value)
         {
             return Para(Span("· " + item + "：", 1, true) + Span(value, 2), 18, 36, 6, 150, 0, 0, 255);
+        }
+        // v3.0.58 增补：消息类型标签（工具步骤 / 证据卡片 / 助手回答 等）与工具证据卡片
+        internal static string TypeChip(string label, int fg = 2, int bg = 6)
+        {
+            return Para(Chip(label ?? "", fg, bg), 17, 28, 22, 120, 120, 0, 250);
+        }
+        internal static string EvidenceCard(string title, bool ok, string summary, List<Dictionary<string, object>> items)
+        {
+            var sb = new StringBuilder();
+            sb.Append(Para(Chip("证据卡片", 13, 14) + " " + Span(String.IsNullOrEmpty(title) ? "工具实测" : title, 1, true) + "  " + Chip(ok ? "已完成" : "未通过", ok ? 3 : 11, ok ? 4 : 15), 19, 48, 52, 120, 120, 0, 265));
+            if (!String.IsNullOrEmpty(summary)) sb.Append(Para(Span(summary, 2), 18, 38, 4, 140, 140, 0, 260));
+            if (items != null)
+            {
+                int count = 0;
+                foreach (var it in items)
+                {
+                    if (it == null) continue;
+                    if (count >= 6) break;
+                    sb.Append(EvidenceRow(J.Str(it, "item"), J.Str(it, "value")));
+                    count++;
+                }
+            }
+            return sb.ToString();
         }
         internal static string Inline(string text)
         {

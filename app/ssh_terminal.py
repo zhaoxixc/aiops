@@ -2972,14 +2972,92 @@ def _transfers_root() -> Path:
     return base
 
 
+# ---- 传输进度解析（scp 每条进度形如：name   45%  1.2MB  1.0MB/s  00:12）
+_SIZE_UNITS = {"": 1, "B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
+_SCP_PROGRESS_RE = re.compile(
+    r"^(.*?)\s+(\d{1,3})%\s+([\d.]+)\s*([KMGTP]?B)?\s+([\d.]+)\s*([KMGTP]?B)?/s\s+(\d+):(\d+)(?::(\d+))?"
+)
+
+
+def _parse_scp_size(value, unit: str = "") -> int:
+    try:
+        num = float(str(value or "0"))
+    except (TypeError, ValueError):
+        num = 0.0
+    return int(max(0.0, num) * _SIZE_UNITS.get(str(unit or "").strip().upper(), 1))
+
+
+def parse_scp_progress_line(line: str) -> dict | None:
+    """解析一行 scp 进度输出；不匹配（登录提示、错误行等）返回 None。"""
+    text = str(line or "").strip()
+    if "%" not in text or "/s" not in text:
+        return None
+    m = _SCP_PROGRESS_RE.match(text)
+    if not m:
+        return None
+    name = m.group(1).strip()
+    if not name or len(name) > 512:
+        return None
+    pct = max(0, min(100, int(m.group(2))))
+    bytes_done = _parse_scp_size(m.group(3), m.group(4) or "")
+    speed = _parse_scp_size(m.group(5), m.group(6) or "")
+    if m.group(9) is not None:
+        eta = int(m.group(7)) * 3600 + int(m.group(8)) * 60 + int(m.group(9))
+    else:
+        eta = int(m.group(7)) * 60 + int(m.group(8))
+    return {"name": name, "percent": pct, "bytes": bytes_done, "speed": speed, "eta": eta}
+
+
+def _fmt_transfer_bytes(value) -> str:
+    try:
+        num = float(value or 0)
+    except (TypeError, ValueError):
+        num = 0.0
+    if num < 1024:
+        return "%d B" % int(num)
+    for unit in ("KB", "MB", "GB", "TB"):
+        num /= 1024.0
+        if num < 1024 or unit == "TB":
+            return "%.1f %s" % (num, unit)
+    return "%.1f TB" % num
+
+
+def _fmt_transfer_eta(seconds) -> str:
+    if seconds is None:
+        return ""
+    try:
+        sec = max(0, int(seconds))
+    except (TypeError, ValueError):
+        return ""
+    if sec >= 3600:
+        return "%d:%02d:%02d" % (sec // 3600, (sec % 3600) // 60, sec % 60)
+    return "%02d:%02d" % (sec // 60, sec % 60)
+
+
+def _dir_total_size(path: Path) -> int:
+    total = 0
+    try:
+        for p in path.rglob("*"):
+            try:
+                if p.is_file():
+                    total += int(p.stat().st_size)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    return total
+
+
 class SshTransfer:
-    """一次 scp 文件传输任务（上传或下载）：独立线程运行，可查询状态/取消/取件。"""
+    """一次 scp 文件传输任务（上传或下载）：独立线程运行，可查询状态/进度/取消/续传/取件。"""
 
     TIMEOUT_SECONDS = 30 * 60
 
     def __init__(self, direction: str, session_id: str, *, items: list[str], remote: str,
                  argv: list[str], password: str = "", trust_new: bool = True,
-                 local_dir: str = "", staged_cleanup: list[str] | None = None):
+                 local_dir: str = "", staged_cleanup: list[str] | None = None,
+                 sources: list[str] | None = None, resume_of: str = "",
+                 resumed_from_bytes: int = 0, resumed_files: int = 0):
         self.id = "xfer-" + uuid.uuid4().hex[:10]
         self.direction = str(direction or "upload")
         self.session_id = str(session_id or "")
@@ -3006,6 +3084,72 @@ class SshTransfer:
         self._hostkey_sent = False
         self._fatal = ""
         self._output_tail = ""
+        # ---- 进度 / 断点续传状态
+        self.sources = [str(s) for s in (sources or [])]
+        self.resume_of = str(resume_of or "")
+        self.superseded_by = ""
+        self.resumed_from_bytes = int(resumed_from_bytes or 0)
+        self.resumed_files = int(resumed_files or 0)
+        self.files_state: list[dict] = []
+        self.total_bytes = 0
+        self.transferred_bytes = 0
+        self.percent = 0.0
+        self.speed = 0
+        self.eta = None
+        self.current_file = ""
+        self.files_done = 0
+        self.files_total = 0
+        self._progress_buf = ""
+        self._progress_bytes: dict = {}
+        self._progress_pct: dict = {}
+        self._init_progress_state()
+
+    def _init_progress_state(self):
+        if self.direction == "upload":
+            for src in self.sources:
+                p = Path(src)
+                try:
+                    size = _dir_total_size(p) if p.is_dir() else int(p.stat().st_size)
+                except Exception:  # noqa: BLE001
+                    size = 0
+                self.files_state.append({
+                    "name": p.name, "source": src, "is_dir": bool(p.is_dir()),
+                    "size": int(size), "percent": 0, "done": False, "transferred": 0,
+                })
+                self.total_bytes += int(size)
+            self.files_total = len(self.files_state)
+        else:
+            for item in self.items:
+                base = Path(str(item).replace("\\", "/")).name or str(item)
+                self.files_state.append({
+                    "name": base, "source": "", "is_dir": False,
+                    "size": 0, "percent": 0, "done": False, "transferred": 0,
+                })
+            self.files_total = len(self.files_state)
+
+    def _resumable(self) -> bool:
+        if self.state not in ("error", "cancelled") or self._fatal or self.superseded_by:
+            return False
+        if self.direction == "upload":
+            if not self.sources:
+                return False
+            return any(not st.get("done") for st in self.files_state)
+        return bool(self.items)
+
+    def _progress_dict(self) -> dict:
+        return {
+            "percent": round(float(self.percent or 0.0), 1),
+            "transferred": int(self.transferred_bytes or 0),
+            "total": int(self.total_bytes or 0),
+            "speed": int(self.speed or 0),
+            "eta": self.eta,
+            "current": self.current_file,
+            "files_done": int(self.files_done or 0),
+            "files_total": int(self.files_total or 0),
+            "resumable": self._resumable(),
+            "resumed_from": int(self.resumed_from_bytes or 0),
+            "resumed_files": int(self.resumed_files or 0),
+        }
 
     # ---- 状态
     def info(self) -> dict:
@@ -3021,6 +3165,10 @@ class SshTransfer:
                 "remote": self.remote,
                 "exit_code": self.exit_code,
                 "files": [dict(f) for f in self.files],
+                "files_state": [dict(f) for f in self.files_state],
+                "progress": self._progress_dict(),
+                "resume_of": self.resume_of,
+                "resumable": self._resumable(),
                 "created_at": self.created_at,
                 "updated_at": self.updated_at,
             }
@@ -3041,7 +3189,7 @@ class SshTransfer:
         with self._lock:
             if self.state == "running":
                 self.state = "cancelled"
-                self.message = "已取消传输"
+                self.message = "已取消传输（可点击续传继续）"
                 self.updated_at = time.time()
         return self.info()
 
@@ -3054,6 +3202,117 @@ class SshTransfer:
             if state == "error":
                 self.error = self.message
             self.updated_at = time.time()
+
+    def _progress_message_locked(self) -> str:
+        verb = "上传" if self.direction == "upload" else "下载"
+        pct = int(round(float(self.percent or 0.0)))
+        bits = ["正在%s %d%%" % (verb, pct)]
+        if self.total_bytes:
+            bits.append("%s / %s" % (_fmt_transfer_bytes(self.transferred_bytes),
+                                     _fmt_transfer_bytes(self.total_bytes)))
+        if self.speed:
+            bits.append(_fmt_transfer_bytes(self.speed) + "/s")
+        if self.eta is not None:
+            bits.append("剩余 " + _fmt_transfer_eta(self.eta))
+        if self.current_file:
+            name = self.current_file
+            if len(name) > 26:
+                name = name[:12] + "…" + name[-12:]
+            bits.append(name)
+        return " · ".join(bits)
+
+    def _apply_progress(self, plain: str):
+        """从 scp 输出中解析进度行并更新 percent / transferred / speed / eta。"""
+        if not plain:
+            return
+        with self._lock:
+            if self.state != "running":
+                return
+            buf = self._progress_buf + plain
+            parts = re.split(r"[\r\n]+", buf)
+            if parts and not re.search(r"[\r\n]$", buf):
+                self._progress_buf = parts[-1][-600:]
+                parts = parts[:-1]
+            else:
+                self._progress_buf = ""
+            events = []
+            for seg in parts:
+                ev = parse_scp_progress_line(seg)
+                if ev:
+                    events.append(ev)
+            if not events:
+                return
+            for ev in events:
+                base = Path(str(ev["name"]).replace("\\", "/")).name or str(ev["name"])
+                pct = int(ev["percent"])
+                bytes_now = int(ev["bytes"])
+                state = None
+                for st in self.files_state:
+                    if st.get("done"):
+                        continue
+                    if st.get("name") == base:
+                        state = st
+                        break
+                if self.direction == "upload" and state is not None:
+                    if state.get("is_dir"):
+                        # 目录上传：scp 逐文件输出，用文件字节累计；无法精确对应时按百分比估算
+                        if pct >= 100 and bytes_now <= 0:
+                            bytes_now = 0
+                    else:
+                        size = int(state.get("size") or 0)
+                        if pct >= 100 and size > 0:
+                            bytes_now = size
+                        elif bytes_now <= 0 and size > 0:
+                            bytes_now = int(size * pct / 100.0)
+                    state["percent"] = max(int(state.get("percent") or 0), pct)
+                    state["transferred"] = max(int(state.get("transferred") or 0), bytes_now)
+                    if pct >= 100:
+                        state["done"] = True
+                        if bytes_now <= 0:
+                            state["transferred"] = int(state.get("size") or 0)
+                elif self.direction == "download":
+                    if state is None:
+                        state = {"name": base, "source": "", "is_dir": False, "size": 0,
+                                 "percent": 0, "done": False, "transferred": 0}
+                        self.files_state.append(state)
+                    state["percent"] = max(int(state.get("percent") or 0), pct)
+                    prev = int(state.get("transferred") or 0)
+                    if bytes_now > prev:
+                        state["transferred"] = bytes_now
+                    if pct >= 100:
+                        state["done"] = True
+                key = (base or str(ev["name"]))[:200]
+                prev_bytes = int(self._progress_bytes.get(key) or 0)
+                if bytes_now > prev_bytes:
+                    self._progress_bytes[key] = bytes_now
+                self._progress_pct[key] = max(int(self._progress_pct.get(key) or 0), pct)
+                self.files_done = sum(1 for st in self.files_state if st.get("done"))
+                self.current_file = base
+                if ev["speed"] > 0:
+                    self.speed = int(ev["speed"])
+                self.eta = int(ev["eta"])
+                transferred = sum(int(st.get("transferred") or 0) for st in self.files_state)
+                self.transferred_bytes = transferred
+                if self.direction == "upload":
+                    total = int(self.total_bytes or 0)
+                    if total > 0:
+                        self.percent = max(float(self.percent or 0.0),
+                                           min(100.0, transferred * 100.0 / total))
+                        if transferred >= total:
+                            self.percent = 100.0
+                    else:
+                        self.percent = max(float(self.percent or 0.0), float(pct))
+                else:
+                    # 下载：单文件按 scp 百分比；目录 / 多文件按已上报字节估算总大小
+                    self.percent = max(float(self.percent or 0.0), float(pct))
+                    est_total = int(transferred * 100.0 / pct) if pct > 0 and transferred > 0 else 0
+                    if est_total > self.total_bytes:
+                        self.total_bytes = est_total
+                    if self.total_bytes > 0:
+                        self.percent = max(self.percent, min(99.0, transferred * 100.0 / self.total_bytes))
+                    self.files_total = max(self.files_total, len([st for st in self.files_state if st.get("name")]))
+                self.updated_at = time.time()
+                self.message = self._progress_message_locked()
 
     # ---- 运行
     def _append_output(self, plain: str):
@@ -3142,6 +3401,18 @@ class SshTransfer:
 
     def _on_success(self):
         if self.direction == "upload":
+            with self._lock:
+                for st in self.files_state:
+                    st["percent"] = 100
+                    st["done"] = True
+                    st["transferred"] = int(st.get("size") or st.get("transferred") or 0)
+                self.files_done = len(self.files_state)
+                self.transferred_bytes = int(self.total_bytes or self.transferred_bytes or 0)
+                self.total_bytes = max(int(self.total_bytes or 0), int(self.transferred_bytes or 0))
+                self.percent = 100.0
+                self.eta = 0
+                self.current_file = ""
+            self._cleanup_staged()
             self._finish("done", "已上传 %d 个项目到 %s" % (len(self.items), self.remote or "."))
             return
         root = Path(self.local_dir) if self.local_dir else None
@@ -3161,8 +3432,20 @@ class SshTransfer:
         if not files:
             self._finish("error", "未下载到文件，请检查远端路径是否正确")
             return
+        total = sum(int(f.get("size") or 0) for f in files)
         with self._lock:
             self.files = files
+            self.files_state = [{"name": f["name"], "source": "", "is_dir": False, "size": int(f.get("size") or 0),
+                                 "percent": 100, "done": True, "transferred": int(f.get("size") or 0)}
+                                for f in files]
+            self.files_done = len(files)
+            self.files_total = len(files)
+            self.total_bytes = total
+            self.transferred_bytes = total
+            self.percent = 100.0
+            self.eta = 0
+            self.current_file = ""
+        self._cleanup_staged()
         self._finish("done", "已下载 %s" % files[0]["name"] if len(files) == 1 else "已下载 %d 个文件" % len(files))
 
     def _run(self):
@@ -3188,6 +3471,7 @@ class SshTransfer:
                     if text:
                         plain = _strip_ansi(text)
                         self._append_output(plain)
+                        self._apply_progress(plain)
                         self._maybe_reply(plain)
                         with self._lock:
                             self.updated_at = time.time()
@@ -3212,7 +3496,9 @@ class SshTransfer:
                         except Exception:  # noqa: BLE001
                             text = data.decode("utf-8", "replace")
                         if text:
-                            self._append_output(_strip_ansi(text))
+                            plain_tail = _strip_ansi(text)
+                            self._append_output(plain_tail)
+                            self._apply_progress(plain_tail)
                     break
                 if self._fatal:
                     try:
@@ -3247,7 +3533,89 @@ class SshTransfer:
                     proc.close()
                 except Exception:  # noqa: BLE001
                     pass
-            self._cleanup_staged()
+            # 失败 / 取消时保留暂存文件，供「续传」继续上传；完成时已在 _on_success 清理，释放/过期时 cleanup_files 兜底
+            if self.state == "done":
+                self._cleanup_staged()
+
+    def resume(self) -> dict:
+        """基于当前任务发起续传（断点续传）：已完成的文件不重复传输，返回新任务信息。"""
+        with self._lock:
+            if self.state == "running":
+                raise ValueError("传输仍在进行中，请等待完成或先取消")
+            if self.state == "done":
+                raise ValueError("传输已完成，无需续传")
+            if self.superseded_by:
+                raise ValueError("该传输已续传，请使用新的传输任务")
+            if not self._resumable():
+                raise ValueError(self.error or "该传输任务无法续传，请重新发起传输")
+            direction = self.direction
+            session_id = self.session_id
+            remote = self.remote
+            items = list(self.items)
+            sources = list(self.sources)
+            staged = list(self._staged_cleanup)
+            password = self._password
+            trust_new = self._trust_new
+            resumed_bytes = int(self.transferred_bytes or 0)
+            resumed_files = int(self.files_done or 0)
+            done_sources = {str(st.get("source") or "") for st in self.files_state if st.get("done")}
+        sess = _MANAGER.get(session_id)
+        if sess is None:
+            raise ValueError("SSH 会话已断开，无法续传，请重新连接后再试")
+        if direction == "upload":
+            remaining = [s for s in sources if s and Path(s).exists() and s not in done_sources]
+            if not remaining:
+                with self._lock:
+                    for st in self.files_state:
+                        st["done"] = True
+                        st["percent"] = 100
+                        st["transferred"] = int(st.get("size") or st.get("transferred") or 0)
+                    self.files_done = len(self.files_state)
+                    self.percent = 100.0
+                    self.transferred_bytes = int(self.total_bytes or self.transferred_bytes or 0)
+                    self.state = "done"
+                    self.message = "已上传 %d 个项目到 %s" % (len(items), remote or ".")
+                    self.updated_at = time.time()
+                self._cleanup_staged()
+                out = self.info()
+                out["resumed_from"] = self.id
+                return out
+            argv = build_scp_argv(
+                host=sess.host, port=sess.port, user=sess.user, auth=sess.auth, key_path=sess.key_path,
+                trust_new=trust_new, proxy_jump=sess.proxy_jump, sources=remaining,
+                target=_remote_spec(sess.user, sess.host, remote or "."),
+                recursive=any(Path(p).is_dir() for p in remaining),
+            )
+            rec = SshTransfer("upload", sess.id, items=[Path(p).name for p in remaining],
+                              remote=remote or ".", argv=argv, password=password, trust_new=trust_new,
+                              sources=remaining, staged_cleanup=staged, resume_of=self.id,
+                              resumed_from_bytes=resumed_bytes, resumed_files=resumed_files)
+        else:
+            base = _transfers_root()
+            local = base / ("dl-" + uuid.uuid4().hex[:10])
+            local.mkdir(parents=True, exist_ok=True)
+            rpath = items[0] if items else remote
+            try:
+                argv = build_scp_argv(
+                    host=sess.host, port=sess.port, user=sess.user, auth=sess.auth, key_path=sess.key_path,
+                    trust_new=trust_new, proxy_jump=sess.proxy_jump,
+                    sources=[_remote_spec(sess.user, sess.host, rpath)], target=str(local), recursive=True,
+                )
+            except Exception:
+                shutil.rmtree(local, ignore_errors=True)
+                raise
+            rec = SshTransfer("download", sess.id, items=[rpath], remote=rpath, argv=argv,
+                              password=password, trust_new=trust_new, local_dir=str(local),
+                              staged_cleanup=staged, resume_of=self.id,
+                              resumed_from_bytes=resumed_bytes, resumed_files=resumed_files)
+        # 暂存目录所有权移交给新任务，避免旧记录释放/清理时误删续传所需文件
+        with self._lock:
+            self._staged_cleanup = []
+        info = _register_transfer(rec)
+        with self._lock:
+            self.superseded_by = rec.id
+        info["resumed_from"] = self.id
+        return info
 
 
 _TRANSFERS: "collections.OrderedDict[str, SshTransfer]" = collections.OrderedDict()
@@ -3312,7 +3680,8 @@ def start_upload(session_id: str, local_paths, remote_dir: str = "",
         recursive=any(Path(p).is_dir() for p in paths),
     )
     rec = SshTransfer("upload", sess.id, items=[Path(p).name for p in paths], remote=rdir, argv=argv,
-                      password=sess._password, trust_new=sess.trust_new, staged_cleanup=staged_cleanup)
+                      password=sess._password, trust_new=sess.trust_new, staged_cleanup=staged_cleanup,
+                      sources=paths)
     return _register_transfer(rec)
 
 
@@ -3352,6 +3721,14 @@ def cancel_transfer(tid: str) -> dict:
     if rec is None:
         raise ValueError("文件传输任务不存在或已结束")
     return rec.cancel()
+
+
+def resume_transfer(tid: str) -> dict:
+    """续传（断点续传）：上传跳过已完成文件，下载在新临时目录重新拉取；返回新任务信息。"""
+    rec = _get_transfer(tid)
+    if rec is None:
+        raise ValueError("文件传输任务不存在或已结束")
+    return rec.resume()
 
 
 def _download_root(rec: SshTransfer) -> Path:

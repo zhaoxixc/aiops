@@ -53,6 +53,7 @@ namespace WindowsAIAssistant.Native
             RenderDevices(); UpdateTarget();
             // v3.0.54：当前选中的远程设备已不在列表时，同步回本机并加载本机独立的对话历史
             if (activeLost && ready && !chatBusy && checksRunning.Count == 0) { lastChatDevice = "local"; ShowChatHistory(null); Observe(LoadChatHistory("local")); }
+            if (activeLost) Observe(LoadCheckSummary("local"));
         }
         private void RenderDevices()
         {
@@ -87,6 +88,7 @@ namespace WindowsAIAssistant.Native
             activeId=id; RenderDevices(); UpdateTarget(); if(persist) SavePreference(J.Make("active_device",id));
             // v3.0.54：切换主机时先清空上一台主机的对话视图，再读取该主机自己的独立对话历史
             if (changed) { lastChatDevice = id; ShowChatHistory(null); Observe(LoadChatHistory(id)); }
+            if (changed) Observe(LoadCheckSummary(id));
         }
         private void UpdateTarget()
         {
@@ -147,9 +149,60 @@ namespace WindowsAIAssistant.Native
 
         private void RenderChecks()
         {
+            // v3.0.58 增补：每个模块显示最近一次健康度徽标；收起时仅显示名称 + 分数 + 摘要，不再铺开说明
             string filter=checkCategory; var cards=new List<Card>();
-            foreach(var m in modules) { if(filter!="全部"&&J.Str(m,"category")!=filter)continue; string id=J.Str(m,"id");cards.Add(new Card(id,J.Str(m,"name"),J.Str(m,"desc"),"",checksRunning.Contains(id)?"检测中…":"")); }
+            foreach(var m in modules)
+            {
+                if(filter!="全部"&&J.Str(m,"category")!=filter)continue;
+                string id=J.Str(m,"id"),badge="";string subtitle=J.Str(m,"desc");Color badgeColor=Theme.Green;
+                if(checksRunning.Contains(id))badge="检测中…";
+                else
+                {
+                    Dictionary<string,object> last;
+                    if(checkLast.TryGetValue(id,out last))
+                    {
+                        int score=J.Int(last,"score",0),issues=J.Int(last,"issue_count",0);
+                        badge=score.ToString(CultureInfo.InvariantCulture)+" 分"+(issues>0?" · "+issues.ToString(CultureInfo.InvariantCulture)+" 项":"");
+                        badgeColor=score>=85?Theme.Green:(score>=65?Theme.Amber:Theme.Red);
+                        if(checkCollapsed){string sm=J.Str(last,"summary");if(sm.Length>0)subtitle=sm.Length>34?sm.Substring(0,34)+"…":sm;}
+                    }
+                }
+                cards.Add(new Card(id,J.Str(m,"name"),subtitle,"",badge){BadgeColor=badgeColor});
+            }
             checkList.SetCards(cards,checkList.SelectedId);
+            if(checkToggleButton!=null){string want=checkCollapsed?"展开":"收起";if(checkToggleButton.Text!=want)checkToggleButton.Text=want;checkToggleButton.Invalidate();}
+        }
+        private void ToggleCheckCollapsed()
+        {
+            checkCollapsed=!checkCollapsed;RenderChecks();
+            SavePreference(J.Make("check_collapsed",checkCollapsed));
+        }
+        private async Task LoadCheckSummary(string deviceId)
+        {
+            if(closing)return;
+            string did=String.IsNullOrEmpty(deviceId)?"local":deviceId;
+            try
+            {
+                var summary=await backend.Get("api/checks/summary?device_id="+EscKey(did));
+                if(closing||did!=TargetId)return;
+                checkLast.Clear();
+                foreach(var item in J.List(summary,"items")){string cid=J.Str(item,"id");if(cid.Length>0&&J.Bool(item,"ran"))checkLast[cid]=item;}
+                RenderChecks();
+            }
+            catch { }
+        }
+        private static Dictionary<string,object> BuildCheckSummaryCard(Dictionary<string,object> result,string id)
+        {
+            int errors=0,warns=0,infos=0,oks=0;var keyList=new List<object>();
+            foreach(var f in J.List(result,"findings"))
+            {
+                string lv=J.Str(f,"level");
+                if(lv=="error")errors++;else if(lv=="warn")warns++;else if(lv=="info")infos++;else if(lv=="ok")oks++;
+                if((lv=="error"||lv=="warn")&&keyList.Count<3)keyList.Add(J.Make("level",lv,"title",J.Str(f,"title"),"detail",J.Str(f,"detail")));
+            }
+            return J.Make("id",id,"name",J.Str(result,"name"),"score",J.Int(result,"score",0),"summary",J.Str(result,"summary"),
+                "error_count",errors,"warn_count",warns,"info_count",infos,"ok_count",oks,"issue_count",errors+warns,
+                "key_findings",keyList.ToArray(),"evidence_count",J.List(result,"evidence").Count,"finding_count",J.List(result,"findings").Count,"ran",true);
         }
         private void SelectCheckCategory(string category){checkCategory=category;foreach(var button in checkCategoryButtons){button.Primary=button.Text==category;button.Invalidate();}RenderChecks();}
         private async Task RunCheck(string id)
@@ -161,21 +214,44 @@ namespace WindowsAIAssistant.Native
             {
                 var response=await backend.Post("api/checks/"+EscKey(id)+"/run",J.Make("device_id",target));var result=J.Map(response,"result");
                 string savedPath=J.Str(result,"saved_path");
-                var builder=new StringBuilder(Rtf.Para(Rtf.Span(J.Str(result,"name"),1,true)+"  "+Rtf.Chip("健康度 "+J.Str(result,"score"),3,4),23,70,105,0));
-                builder.Append(Rtf.Para(Rtf.Span("执行设备：",2)+Rtf.Span(J.Str(J.Map(result,"device"),"name","本机"),1),19,70,10,0));
-                builder.Append(Rtf.Para(Rtf.Span(J.Str(result,"summary"),1),20,80,20,0));
-                foreach(var finding in J.List(result,"findings"))
+                var card=J.Map(response,"summary_card");if(card.Count==0)card=BuildCheckSummaryCard(result,id);
+                int score=J.Int(card,"score",J.Int(result,"score",0)),issues=J.Int(card,"issue_count",0);
+                // 体检摘要卡：模块名 + 健康度（保留「健康度」文案供回归测试与界面识别）+ 问题计数 + 关键发现（不铺开全部日志）
+                var builder=new StringBuilder(Rtf.Para(Rtf.Chip("体检摘要",3,4)+" "+Rtf.Span(J.Str(result,"name"),1,true)+"  "+Rtf.Chip("健康度 "+score.ToString(CultureInfo.InvariantCulture),score>=85?3:(score>=65?7:11),score>=85?4:(score>=65?12:15)),20,60,105,140,140,8));
+                builder.Append(Rtf.Para(Rtf.Span("执行设备：",2)+Rtf.Span(J.Str(J.Map(result,"device"),"name","本机"),1),18,45,6,140,140,8));
+                string summaryText=J.Str(card,"summary",J.Str(result,"summary"));
+                if(summaryText.Length>0)builder.Append(Rtf.Para(Rtf.Span(summaryText,1),20,55,14,140,140,8));
+                builder.Append(Rtf.Para(
+                    Rtf.Chip("严重 "+J.Int(card,"error_count",0).ToString(CultureInfo.InvariantCulture),11,15)+" "+
+                    Rtf.Chip("注意 "+J.Int(card,"warn_count",0).ToString(CultureInfo.InvariantCulture),7,12)+" "+
+                    Rtf.Chip("提示 "+J.Int(card,"info_count",0).ToString(CultureInfo.InvariantCulture),3,6)+" "+
+                    Rtf.Chip("正常 "+J.Int(card,"ok_count",0).ToString(CultureInfo.InvariantCulture),3,4),17,55,8,140,140,0));
+                bool hasKey=false;
+                foreach(var kf in J.List(card,"key_findings"))
                 {
-                    string level=J.Str(finding,"level"),detail=J.Str(finding,"detail");
-                    if(savedPath.Length>0&&detail.StartsWith("保存位置：",StringComparison.Ordinal))detail="";
-                    builder.Append(Rtf.Finding(level,J.Str(finding,"title"),detail));
+                    if(!hasKey){builder.Append(Rtf.Para(Rtf.Span("关键发现",2,true),18,35,12,140,140,0));hasKey=true;}
+                    builder.Append(Rtf.Finding(J.Str(kf,"level","warn"),J.Str(kf,"title"),J.Str(kf,"detail")));
                 }
                 feed.Replace(block,builder.ToString());
                 if(savedPath.Length>0)AddSavedReportCard(savedPath,"主机信息报告","已收集并保存到管理端");
-                var evidence=J.List(result,"evidence");if(evidence.Count>0)
-                {
-                    FeedSection evidenceBlock=null;bool expanded=false;string label="查看实测证据（"+evidence.Count+" 项）";evidenceBlock=feed.Add(Rtf.EvidenceToggle(label,false),delegate{expanded=!expanded;var b=new StringBuilder(Rtf.EvidenceToggle(label,expanded));if(expanded)foreach(var item in evidence)b.Append(Rtf.EvidenceRow(J.Str(item,"item"),J.Str(item,"value")));feed.Replace(evidenceBlock,b.ToString());});
-                }
+                var findings=J.List(result,"findings");var evidence=J.List(result,"evidence");
+                bool expanded=false;FeedSection detailBlock=null;
+                string detailLabel="查看完整结果（发现 "+findings.Count.ToString(CultureInfo.InvariantCulture)+" 项 · 实测证据 "+evidence.Count.ToString(CultureInfo.InvariantCulture)+" 项）";
+                detailBlock=feed.Add(Rtf.EvidenceToggle(detailLabel,false),delegate{
+                    expanded=!expanded;var b=new StringBuilder(Rtf.EvidenceToggle(detailLabel,expanded));
+                    if(expanded)
+                    {
+                        foreach(var finding in findings)
+                        {
+                            string level=J.Str(finding,"level"),detail=J.Str(finding,"detail");
+                            if(savedPath.Length>0&&detail.StartsWith("保存位置：",StringComparison.Ordinal))detail="";
+                            b.Append(Rtf.Finding(level,J.Str(finding,"title"),detail));
+                        }
+                        foreach(var item in evidence)b.Append(Rtf.EvidenceRow(J.Str(item,"item"),J.Str(item,"value")));
+                    }
+                    feed.Replace(detailBlock,b.ToString());
+                });
+                card["id"]=id;card["ran"]=true;checkLast[id]=card;
                 feed.Add(Rtf.ActionParagraph("重新检测"),()=>Observe(RunCheck(id)));SetStatus("体检完成："+J.Str(result,"name"));
             }
             catch(Exception ex){feed.Replace(block,Rtf.Para(Rtf.Span("检测失败："+ex.Message,11,true),20,80,45,0));throw;}
@@ -610,12 +686,25 @@ namespace WindowsAIAssistant.Native
         {
             try { if (!String.IsNullOrWhiteSpace(path) && File.Exists(path)) Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
         }
-        private Task ExportReport(string scope, string destination, string since = "")
+        private Task ExportReport(string scope, string destination, string since = "", string format = "md")
         {
             string url = "api/report?scope=" + scope;
             if (scope == "current" || scope == "session") url += "&device_id=" + EscKey(TargetId);
             if (!String.IsNullOrWhiteSpace(since)) url += "&since=" + EscKey(since);
+            if (!String.IsNullOrWhiteSpace(format)) url += "&format=" + EscKey(format);
             return backend.Download(url, destination);
+        }
+        private static string ReportFormatExt(string format)
+        {
+            return format == "html" ? ".html" : (format == "pdf" ? ".pdf" : ".md");
+        }
+        private static string ReportFormatLabel(string format)
+        {
+            return format == "html" ? "HTML 网页" : (format == "pdf" ? "PDF 文档" : "Markdown");
+        }
+        private static string ReportFormatFromIndex(int index)
+        {
+            return index == 1 ? "html" : (index == 2 ? "pdf" : "md");
         }
         private static string SafeReportPart(string value, string fallback)
         {
@@ -654,9 +743,12 @@ namespace WindowsAIAssistant.Native
                 DateTime.Now.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + ".md";
         }
 
-        private async Task SaveReport(string scope, string since = "")
+        private async Task SaveReport(string scope, string since = "", string format = "")
         {
             // v3.0.55：仅「当前会话」使用 AI诊断_主机名_IP地址_年月日时分秒.md；当前设备 / 全部设备保持原名
+            // v3.0.58 增补：支持导出 HTML / PDF（均含诊断摘要首页），未指定格式时使用导出报告弹窗里选择的格式
+            if (String.IsNullOrEmpty(format)) format = String.IsNullOrEmpty(reportFormatChoice) ? "md" : reportFormatChoice;
+            string ext = ReportFormatExt(format);
             string fileName;
             if (scope == "session") fileName = SessionReportFileName();
             else
@@ -664,11 +756,21 @@ namespace WindowsAIAssistant.Native
                 string tag = scope == "current" ? "当前设备_" : "全部设备_";
                 fileName = "排障报告_" + tag + DateTime.Now.ToString("yyyyMMdd_HHmm") + ".md";
             }
-            using (var dialog = new SaveFileDialog { FileName = fileName, Filter = "Markdown 文件 (*.md)|*.md", AddExtension = true, DefaultExt = "md", OverwritePrompt = true })
+            if (ext != ".md" && fileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) fileName = fileName.Substring(0, fileName.Length - 3) + ext;
+            using (var dialog = new SaveFileDialog {
+                FileName = fileName, AddExtension = true, DefaultExt = ext.TrimStart('.'), OverwritePrompt = true,
+                Filter = "Markdown 文件 (*.md)|*.md|HTML 网页（含诊断摘要首页） (*.html)|*.html|PDF 文档（含诊断摘要首页） (*.pdf)|*.pdf",
+                FilterIndex = format == "html" ? 2 : (format == "pdf" ? 3 : 1)
+            })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                await ExportReport(scope, dialog.FileName, since);
-                SetStatus("排障报告已导出：" + dialog.FileName);
+                string picked = format;
+                string chosenExt = Path.GetExtension(dialog.FileName).ToLowerInvariant();
+                if (chosenExt == ".html" || chosenExt == ".htm") picked = "html";
+                else if (chosenExt == ".pdf") picked = "pdf";
+                else if (chosenExt == ".md") picked = "md";
+                await ExportReport(scope, dialog.FileName, since, picked);
+                SetStatus("排障报告已导出（" + ReportFormatLabel(picked) + "）：" + dialog.FileName);
                 RevealInExplorer(dialog.FileName);
             }
         }

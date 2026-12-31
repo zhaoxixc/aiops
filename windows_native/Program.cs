@@ -56,7 +56,12 @@ namespace WindowsAIAssistant.Native
         private readonly TextBox search = new TextBox { AccessibleName = "搜索设备", Dock = DockStyle.Fill };
         private readonly RoundedDropDown groupFilter = new RoundedDropDown { Dock = DockStyle.Fill, AccessibleName = "设备分组筛选" };
         private string checkCategory = "全部";
+        private string reportFormatChoice = "md";
         private RoundedButton[] checkCategoryButtons;
+        // v3.0.58 增补：体检模块可收起为摘要列表；记录最近一次体检摘要卡与总览
+        private bool checkCollapsed;
+        private Button checkToggleButton;
+        private readonly Dictionary<string, Dictionary<string, object>> checkLast = new Dictionary<string, Dictionary<string, object>>();
         private RoundedButton chatTab,commandTab,sshTab,pendingTab,opsTab,themeButton,toolsTabButton;
         private RoundedMenuForm themeMenu;
         private readonly Label deviceCount = LabelText("设备", true), hostLabel = LabelText("本机", true), osLabel = LabelText("", false), statusLabel = LabelText("正在启动…", false), commandTarget = LabelText("执行目标：本机", false);
@@ -185,7 +190,16 @@ namespace WindowsAIAssistant.Native
             Place(t, 4, deviceList); deviceList.Margin = new Padding(0, 2, 0, 2);
             Place(t, 5, Bar(Btn("重连/断开", (s,e) => Observe(ToggleConnection())), Btn("分组", (s,e) => OpenAssignGroup()), Btn("删除", (s,e) => Observe(RemoveDevice()))));
             connectionButton = Btn("＋ 连接其他电脑", (s,e) => OpenConnect(), true); Place(t, 6, connectionButton);
-            Place(t, 7, LabelText("一键体检  ·  只读检查", true));
+            var checkHead = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0), BackColor = Color.White };
+            checkHead.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            checkHead.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            checkHead.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
+            checkHead.Controls.Add(LabelText("一键体检  ·  只读检查", true), 0, 0);
+            checkToggleButton = Btn("收起", (s,e) => ToggleCheckCollapsed());
+            checkToggleButton.Dock = DockStyle.Fill; checkToggleButton.Margin = new Padding(2, 0, 0, 0); checkToggleButton.AccessibleName = "收起或展开体检摘要列表";
+            tips.SetToolTip(checkToggleButton, "收起后只显示模块名称、健康度与摘要；展开显示模块说明");
+            checkHead.Controls.Add(checkToggleButton, 1, 0);
+            Place(t, 7, checkHead);
             checkCategoryButtons=new[]{"全部","常用","系统"}.Select(name=>(RoundedButton)Btn(name,(s,e)=>SelectCheckCategory(name))).ToArray();checkCategoryButtons[0].Primary=true;Place(t,8,Bar(checkCategoryButtons)); Place(t, 9, checkList); checkList.Margin = new Padding(0, 0, 0, 4);
             Place(t, 10, EqualBar(Btn("获取客户端", (s,e) => OpenDownloads()), Btn("模型设置", (s,e) => OpenSettings())));
             // v3.0.35：远程审计入口统一收进「模型设置 → 数据维护」，主界面左下角不再保留独立按钮
@@ -478,6 +492,9 @@ namespace WindowsAIAssistant.Native
                 var initial = await backend.Get("api/desktop/init"); if (closing) return;
                 status = J.Map(initial,"status"); config = J.Map(initial,"config"); modules.AddRange(J.List(initial,"modules")); prefs = J.Map(initial,"prefs");
                 activeId = J.Str(prefs,"active_device","local"); leftWidth = Math.Max(210,Math.Min(540,J.Int(prefs,"left_width",258))); rightWidth = Math.Max(210,Math.Min(540,J.Int(prefs,"right_width",300))); leftClosed = J.Bool(prefs,"left_closed"); rightClosed = J.Bool(prefs,"right_closed"); hideThinking.Checked = J.Bool(prefs,"hide_thinking");
+                checkCollapsed = J.Bool(prefs,"check_collapsed");
+                checkLast.Clear();
+                foreach (var item in J.List(J.Map(initial,"check_summary"),"items")) { string cid = J.Str(item,"id"); if (cid.Length > 0 && J.Bool(item,"ran")) checkLast[cid] = item; }
                 cmdHistory.Clear();
                 var rawHist = J.Get(prefs, "cmd_history") as System.Collections.IEnumerable;
                 if (rawHist != null) foreach (object item in rawHist) { string h = item as string; if (!String.IsNullOrWhiteSpace(h)) cmdHistory.Add(h.Trim()); }
@@ -747,7 +764,7 @@ namespace WindowsAIAssistant.Native
             {
                 string text = J.Str(m, "text").Trim();
                 if (J.Str(m, "role") == "user") feed.Add(Rtf.UserMessage(text));
-                else feed.AddMarkdown(text, true);
+                else { feed.Add(Rtf.TypeChip("助手回答", 3, 4)); feed.AddMarkdown(text, true); }
             }
             feed.ScrollToBottom();
             UpdateScrollDownButton();

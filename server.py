@@ -180,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_bytes(self, data: bytes, content_type: str, filename: str | None = None) -> None:
+    def _send_bytes(self, data: bytes, content_type: str, filename: str | None = None,
+                    extra_headers: dict | None = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
@@ -188,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
         if filename:
             quoted = urllib.parse.quote(filename)
             self.send_header("Content-Disposition", f"attachment; filename=\"download.bin\"; filename*=UTF-8''{quoted}")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -274,6 +277,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(state.public_config())
             elif path == "/api/checks":
                 self._send_json({"modules": checks.CHECK_MODULES})
+            elif path == "/api/checks/summary":
+                raw_did = (qs.get("device_id") or ["local"])[0].strip() or "local"
+                did = state.normalize_device_id(raw_did)
+                try:
+                    summary = checks.summarize_checks(state.get_report_entries(), did)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": "读取体检摘要失败：%s" % exc}, 500)
+                else:
+                    self._send_json({"ok": True, **summary})
             elif path == "/api/ui-state":
                 with _UI_STATE_LOCK:
                     value = load_json(UI_STATE_PATH, {})
@@ -345,6 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "devices": device_list, "groups": devices.list_groups(),
                                  "fixes": fix_list, "recovery_notes": get_recovery_notes(),
                                  "policy": maintenance.get_policy(),
+                                 "check_summary": checks.summarize_checks(state.get_report_entries(), init_device),
                                  "history": state.get_display_history(200, device_id=init_device),
                                  "history_device_id": init_device})
             elif path == "/api/fixes":
@@ -357,14 +370,18 @@ class Handler(BaseHTTPRequestHandler):
                 from app import report
                 req_scope = (qs.get("scope") or ["all"])[0]
                 req_did = (qs.get("device_id") or [""])[0].strip()
+                req_fmt = report.normalize_format((qs.get("format") or ["md"])[0])
+                ext = report.report_format_ext(req_fmt)
                 if req_scope == "session":
                     host_name, ip_addr = self._session_export_host(req_did)
                     filename = report.session_export_filename(host_name, ip_addr)
+                    if ext and ext != ".md" and filename.lower().endswith(".md"):
+                        filename = filename[:-3] + ext
                 elif req_scope == "current":
-                    filename = "排障报告_当前设备_" + time.strftime("%Y%m%d_%H%M") + ".md"
+                    filename = "排障报告_当前设备_" + time.strftime("%Y%m%d_%H%M") + ext
                 else:
-                    filename = "排障报告_全部设备_" + time.strftime("%Y%m%d_%H%M") + ".md"
-                self._send_json({"ok": True, "filename": filename})
+                    filename = "排障报告_全部设备_" + time.strftime("%Y%m%d_%H%M") + ext
+                self._send_json({"ok": True, "filename": filename, "format": req_fmt})
             elif path == "/api/devices":
                 ping = (qs.get("ping") or ["0"])[0] in ("1", "true", "yes")
                 self._send_json({"ok": True, "devices": devices.list_devices(ping=ping),
@@ -501,23 +518,41 @@ class Handler(BaseHTTPRequestHandler):
                                      device_id=did)
         else:
             md = report.build_report(since=since, until=until)
+        fmt = report.normalize_format((qs.get("format") or ["md"])[0])
+        ext = report.report_format_ext(fmt)
         headers = {}
         if qs.get("download"):
             tag = time.strftime("%Y%m%d_%H%M")
             if scope == "session":
-                # v3.0.55：导出当前会话文件名格式 AI诊断_主机名_IP地址_年月日时分秒.md
+                # v3.0.55：导出当前会话文件名格式 AI诊断_主机名_IP地址_年月日时分秒.md（HTML/PDF 换扩展名）
                 did = (qs.get("device_id") or [""])[0].strip()
                 host_name, ip_addr = self._session_export_host(did)
                 filename = report.session_export_filename(host_name, ip_addr)
+                if ext and ext != ".md" and filename.lower().endswith(".md"):
+                    filename = filename[:-3] + ext
                 quoted = urllib.parse.quote(filename)
                 headers["Content-Disposition"] = (
-                    f"attachment; filename=\"report_{tag}.md\"; filename*=UTF-8''{quoted}"
+                    f"attachment; filename=\"report_{tag}{ext}\"; filename*=UTF-8''{quoted}"
                 )
                 headers["X-Export-Filename"] = quoted
             else:
+                quoted = urllib.parse.quote("排障报告_" + tag + ext)
                 headers["Content-Disposition"] = (
-                    f"attachment; filename=\"report_{tag}.md\"; filename*=UTF-8''%E6%8E%92%E9%9A%9C%E6%8A%A5%E5%91%8A_{tag}.md"
+                    f"attachment; filename=\"report_{tag}{ext}\"; filename*=UTF-8''{quoted}"
                 )
+        if fmt == "html":
+            html = report.report_to_html(markdown=md)
+            self._send_text(html, content_type="text/html; charset=utf-8", extra_headers=headers)
+            return
+        if fmt == "pdf":
+            try:
+                html = report.report_to_html(markdown=md)
+                pdf_bytes = report.report_pdf_bytes(html)
+            except RuntimeError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+            self._send_bytes(pdf_bytes, "application/pdf", extra_headers=headers)
+            return
         self._send_text(secret.redact_text(md), content_type="text/markdown; charset=utf-8", extra_headers=headers)
 
     # ------------------------------------------------------------ PUT
@@ -534,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 with _UI_STATE_LOCK:
                     old = load_json(UI_STATE_PATH, {})
                     value = old if isinstance(old, dict) else {}
-                    for key in ("hide_thinking", "large", "left_closed", "right_closed"):
+                    for key in ("hide_thinking", "large", "left_closed", "right_closed", "check_collapsed"):
                         if isinstance(body.get(key), bool):
                             value[key] = body[key]
                     if isinstance(body.get("active_device"), str):
@@ -743,7 +778,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "device": result["device"]["name"],
                                         "device_id": result["device"]["id"],
                                         "session_id": state.get_session_id(result["device"]["id"])})
-                self._send_json({"ok": True, "result": result})
+                self._send_json({"ok": True, "result": result,
+                                 "summary_card": checks.check_summary_card(result)})
             elif path == "/api/fixes/history/delete":
                 body = self._read_json()
                 raw_ids = body.get("ids")
@@ -786,6 +822,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_ssh_transfer_cancel()
             elif path == "/api/ssh/transfer/release":
                 self._api_ssh_transfer_release()
+            elif path == "/api/ssh/transfer/resume":
+                self._api_ssh_transfer_resume()
             elif path == "/api/ssh/connections/save":
                 self._api_ssh_save_connection()
             elif path == "/api/ssh/connections/delete":
@@ -802,6 +840,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_ssh_ai_stop()
             elif path == "/api/open-url":
                 self._api_open_url()
+            elif path == "/api/open-path":
+                self._api_open_path()
             elif path.startswith("/api/quick-tools/"):
                 self._api_quick_tools(path)
             elif path.startswith("/api/notes/"):
@@ -1183,6 +1223,37 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json({"ok": True, "url": url})
 
+    def _api_open_path(self) -> None:
+        """打开本机已存在的文件或目录（仅允许真实存在的本地路径，用于 AI 回答内联「打开路径」按钮）。"""
+        body = self._read_json()
+        raw = str(body.get("path") or "").strip().strip('"')
+        if not raw:
+            self._send_json({"ok": False, "error": "缺少要打开的路径"}, 400)
+            return
+        try:
+            p = Path(os.path.expandvars(os.path.expanduser(raw))).resolve()
+        except Exception as exc:  # noqa: BLE001
+            self._send_json({"ok": False, "error": "路径无效：%s" % exc}, 400)
+            return
+        if not p.exists():
+            self._send_json({"ok": False, "error": "路径不存在：" + raw}, 404)
+            return
+        if quick_tools._dry_run() or str(os.environ.get("ITEXE_OPEN_PATH_DRY_RUN") or "") in ("1", "true", "yes"):
+            self._send_json({"ok": True, "path": str(p), "dry_run": True})
+            return
+        try:
+            if body.get("reveal") and p.is_file():
+                import subprocess
+                subprocess.Popen(["explorer.exe", "/select,", str(p)])
+            elif os.name == "nt":
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            else:
+                webbrowser.open(p.as_uri())
+        except Exception as exc:  # noqa: BLE001
+            self._send_json({"ok": False, "error": "打开路径失败：%s" % exc}, 400)
+            return
+        self._send_json({"ok": True, "path": str(p)})
+
     def _api_quick_tools(self, path: str) -> None:
         body = self._read_json()
         try:
@@ -1443,6 +1514,21 @@ class Handler(BaseHTTPRequestHandler):
             info = ssh_terminal.cancel_transfer(tid)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": str(exc)}, 404)
+        else:
+            self._send_json({"ok": True, "transfer": info})
+
+    def _api_ssh_transfer_resume(self) -> None:
+        body = self._read_json()
+        tid = str(body.get("id") or "").strip()
+        if not tid:
+            self._send_json({"ok": False, "error": "缺少文件传输任务标识"}, 400)
+            return
+        try:
+            info = ssh_terminal.resume_transfer(tid)
+        except (ValueError, RuntimeError, FileNotFoundError) as exc:
+            self._send_json({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:  # noqa: BLE001
+            self._send_json({"ok": False, "error": "续传失败：%s" % exc}, 400)
         else:
             self._send_json({"ok": True, "transfer": info})
 

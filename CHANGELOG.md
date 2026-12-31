@@ -5,6 +5,16 @@
 
 ---
 
+### v3.0.58 功能增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
+
+在 v3.0.58 基础上增补五项功能，版本号与原安装包保持不变（`dist\data\` 真实数据与历史安装包保持不动）：
+
+- **SSH 终端上传下载进度显示与断点续传（三端同步）**：上传 / 下载实时显示百分比、已传 / 总量、速度、剩余时间、文件序号与当前文件；失败或取消后保留任务与暂存 / 临时目录，Web 提供「续传」按钮、Tk 与原生在终端右键菜单选择「续传上次传输」；上传自动跳过已完成文件，下载在新临时目录重新拉取；新增 `POST /api/ssh/transfer/resume` 与 `SshTransfer.resume()`；
+- **报告导出新增「诊断摘要」首页并支持 HTML / PDF（三端同步）**：报告头后插入诊断摘要（设备信息、主要问题、处理结果、证据索引、时间轴）再以分页标记进入正文；`/api/report?format=md|html|pdf` 与 `/api/report/filename?format=` 支持三种格式，PDF 由本机 Edge / Chrome 无头模式生成；三端导出入口均可选择格式；
+- **AI 回答内联操作与工具证据卡片（三端同步）**：新增 `app/answer_actions.py`，`tool_start` / `tool_end` / `final` SSE 事件扩展 `command` / `path` / `evidence` / `actions`；回答下方渲染打开路径、查看原图、复制命令、重新检测、创建快捷工具等按钮，工具结果渲染「证据卡片」；新增 `POST /api/open-path`；
+- **对话区明确区分用户消息、助手回答、工具步骤、证据卡片、截图与方案卡片（三端同步）**：各类型以独立标签与样式分区呈现；
+- **体检模块可收起为摘要列表并生成「体检摘要卡」（三端同步）**：左侧体检列表可一键收起 / 展开并持久化 `check_collapsed`，模块显示最近一次健康度与问题数；新增 `checks.check_summary_card` / `checks.summarize_checks`、`GET /api/checks/summary`、`/api/desktop/init` 的 `check_summary` 与 `POST /api/checks/{id}/run` 的 `summary_card`，体检完成后以摘要卡展示评分、问题计数与关键发现，完整发现与实测证据默认折叠；
+- **测试**：新增 `tests/features5_test.py`（SSH 进度解析与上传 / 下载 / 取消续传、报告摘要首页与 HTML / PDF 接口、`answer_actions` 与 `/api/open-path`、`/api/checks/summary` 与 `summary_card`、三端静态锚点、C# 5 语法约束与编码检查）。
 ### v3.0.58 原生管理端安装版（WinForms + Direct2D / DirectWrite + Python）
 
 `dist\Windows AI助手-Setup-3.0.58.exe` 为最新原生管理端安装包，沿用原安装标识及数据目录，覆盖升级会保留 `data\notes` 中已有笔记与 `data\quick_tools.json` 常用工具；桌面版同步发布 `dist\Windows AI助手-v1.48-免安装版.zip` 与 `dist\Windows AI助手-v1.48-快速启动版.zip`。v3.0.57 安装包、v1.47 zip 等历史产物全部保留。本版本从根因修复主题切换后 AI 诊断与 SSH 终端 AI 执行输出局部颜色错乱问题（桌面版同步版本号 v1.48）：

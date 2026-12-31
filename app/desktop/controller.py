@@ -254,6 +254,8 @@ class ControllerApp:
         self.fix_status_map: dict[str, str] = {}
         self.busy = False
         self.check_running: set[str] = set()
+        self.check_last: dict[str, dict] = {}
+        self.check_collapsed = False
         self.attached: list[dict] = []
         self.right_visible = True
         self.left_visible = True
@@ -295,6 +297,8 @@ class ControllerApp:
             self.active_device_id = ui["active_device"]
         if isinstance(ui, dict) and isinstance(ui.get("hide_thinking"), bool):
             self.hide_thinking = ui["hide_thinking"]
+        if isinstance(ui, dict) and isinstance(ui.get("check_collapsed"), bool):
+            self.check_collapsed = ui["check_collapsed"]
         if isinstance(ui, dict) and isinstance(ui.get("cmd_history"), list):
             self.cmd_history = [str(x) for x in ui["cmd_history"] if isinstance(x, str) and x.strip()][-50:]
         self._cmd_hist_pos = len(self.cmd_history)
@@ -441,6 +445,7 @@ class ControllerApp:
                 data = {}
             data.update({"active_device": self.active_device_id,
                          "hide_thinking": bool(self.hide_thinking),
+                         "check_collapsed": bool(getattr(self, "check_collapsed", False)),
                          "cmd_history": list(getattr(self, "cmd_history", []) or [])[-50:],
                          "theme": normalize_theme(getattr(self, "theme", "default")),
                          "last_report_export": str(getattr(self, "last_report_export", "") or "")})
@@ -621,6 +626,7 @@ class ControllerApp:
             self.update_topbar()
             self.render_devices()
             self.render_check_list()
+            self.load_check_summary()
             self._restore_display_history(data.get("history") or {})
             self._show_recovery_notices(data.get("recovery") or [])
             self.refresh_devices(True)
@@ -891,7 +897,12 @@ class ControllerApp:
         h2 = tk.Frame(chk_box, bg=C["side"])
         h2.pack(fill="x")
         tk.Label(h2, text="一键体检", bg=C["side"], fg=C["text2"], font=F(9.5, "bold")).pack(side="left")
-        tk.Label(h2, text="只读检查", bg=C["side"], fg=C["faint"], font=F(8.5)).pack(side="right")
+        self.check_overall_lbl = tk.Label(h2, text="只读检查", bg=C["side"], fg=C["faint"], font=F(8.3))
+        self.check_overall_lbl.pack(side="right")
+        self.check_toggle_btn = PillButton(h2, "收起", command=self.toggle_check_collapsed, bg=C["side"],
+                                           fg=C["muted"], hover_bg=C["hover"], border=C["border"],
+                                           font=F(8.0), padx=7, pady=2, radius=9)
+        self.check_toggle_btn.pack(side="right", padx=(0, 6))
         chips = tk.Frame(chk_box, bg=C["side"])
         chips.pack(fill="x", pady=(4, 5))
         self.cat_buttons: dict[str, PillButton] = {}
@@ -981,6 +992,7 @@ class ControllerApp:
             # v3.0.54：切换主机时切换为该主机自己的 AI 诊断会话与对话历史
             self._last_chat_device_id = device_id
             self.reload_chat_history(device_id)
+            self.load_check_summary()
         return True
 
     def require_online(self) -> bool:
@@ -1767,36 +1779,103 @@ class ControllerApp:
             b.set_font(F(8.5, "bold" if active else "normal"))
         self.render_check_list()
 
+    def _check_overall_text(self) -> str:
+        ran = [v for v in (self.check_last or {}).values()
+               if isinstance(v, dict) and v.get("score") is not None]
+        if not ran:
+            return "只读检查"
+        avg = round(sum(float(v.get("score") or 0) for v in ran) / len(ran), 1)
+        issues = sum(int(v.get("issue_count") or 0) for v in ran)
+        total = len(self.modules or [])
+        return f"已检 {len(ran)}/{total} · 均分 {avg:g}" + (f" · 关注 {issues}" if issues else "")
+
+    def toggle_check_collapsed(self):
+        """收起 / 展开左侧体检模块列表：收起后仅显示名称、健康度与问题数的摘要列表。"""
+        self.check_collapsed = not bool(getattr(self, "check_collapsed", False))
+        self._save_ui_state()
+        self.render_check_list()
+
+    def load_check_summary(self):
+        """读取当前设备最近一次体检结果摘要，刷新模块列表的健康度徽标（不阻塞界面）。"""
+        did = self.active_device_id or "local"
+
+        def work():
+            return checks.summarize_checks(state.get_report_entries(), did)
+
+        def done(summary):
+            if did != (self.active_device_id or "local"):
+                return
+            items = summary.get("items") if isinstance(summary, dict) else None
+            if not isinstance(items, list):
+                return
+            self.check_last = {str(it.get("id")): it for it in items
+                               if isinstance(it, dict) and it.get("id") and it.get("ran")}
+            self.render_check_list()
+
+        self._run_async(work, done, lambda _exc: None)
+
     def render_check_list(self):
         body = self.check_scroll.body
         for w in body.winfo_children():
             w.destroy()
+        collapsed = bool(getattr(self, "check_collapsed", False))
+        toggle = getattr(self, "check_toggle_btn", None)
+        if toggle is not None:
+            try:
+                toggle.set_text("展开" if collapsed else "收起")
+            except Exception:  # noqa: BLE001
+                pass
+        overall = getattr(self, "check_overall_lbl", None)
+        if overall is not None:
+            try:
+                overall.configure(text=self._check_overall_text())
+            except Exception:  # noqa: BLE001
+                pass
         mods = [m for m in self.modules if self.active_cat == "全部" or m.get("category") == self.active_cat]
         for m in mods:
             running = m["id"] in self.check_running
+            last = None if running else (self.check_last or {}).get(m["id"])
             item = tk.Frame(body, bg=C["side"])
-            item.pack(fill="x", pady=1)
+            item.pack(fill="x", pady=(0 if collapsed else 1))
             inner = tk.Frame(item, bg=C["side"])
-            inner.pack(fill="x", padx=2, pady=4)
-            ico_box = tk.Frame(inner, bg="#ffffff", width=30, height=30, highlightbackground=C["border"], highlightthickness=1)
+            inner.pack(fill="x", padx=2, pady=(2 if collapsed else 4))
+            ico_size = 22 if collapsed else 30
+            ico_box = tk.Frame(inner, bg="#ffffff", width=ico_size, height=ico_size,
+                               highlightbackground=C["border"], highlightthickness=1)
             ico_box.pack(side="left")
             ico_box.pack_propagate(False)
-            ico_lbl = tk.Label(ico_box, text=MODULE_ICONS.get(m.get("icon"), "🩺"), bg="#ffffff", fg=C["text"], font=FE(12))
+            ico_lbl = tk.Label(ico_box, text=MODULE_ICONS.get(m.get("icon"), "🩺"), bg="#ffffff", fg=C["text"],
+                               font=FE(10 if collapsed else 12))
             ico_lbl.pack(expand=True)
             txt = tk.Frame(inner, bg=C["side"])
             txt.pack(side="left", fill="x", expand=True, padx=(8, 0))
             name_row = tk.Frame(txt, bg=C["side"])
             name_row.pack(fill="x")
-            name_lbl = tk.Label(name_row, text=m["name"], bg=C["side"], fg=C["text"], font=F(9.3, "bold"), anchor="w")
+            name_lbl = tk.Label(name_row, text=m["name"], bg=C["side"], fg=C["text"],
+                                font=F(9.1 if collapsed else 9.3, "bold"), anchor="w")
             name_lbl.pack(side="left")
             run_lbl = None
             if running:
                 run_lbl = tk.Label(name_row, text="检测中…", bg=C["side"], fg=C["blue_text"], font=F(8))
                 run_lbl.pack(side="right")
-            desc_lbl = tk.Label(txt, text=m["desc"], bg=C["side"], fg=C["muted"], font=F(7.8), anchor="w",
-                                justify="left", wraplength=178)
-            desc_lbl.pack(fill="x")
-            tint = [inner, txt, name_row, name_lbl, desc_lbl] + ([run_lbl] if run_lbl is not None else [])
+            elif last is not None:
+                score = int(last.get("score") or 0)
+                issues = int(last.get("issue_count") or 0)
+                accent = C["green_text"] if score >= 85 else (C["amber_text"] if score >= 65 else C["red_text"])
+                run_lbl = tk.Label(name_row, text=f"{score} 分" + (f" · {issues} 项" if issues else ""),
+                                   bg=C["side"], fg=accent, font=F(7.8, "bold"))
+                run_lbl.pack(side="right")
+            desc_lbl = None
+            if not collapsed:
+                desc_lbl = tk.Label(txt, text=m["desc"], bg=C["side"], fg=C["muted"], font=F(7.8), anchor="w",
+                                    justify="left", wraplength=178)
+                desc_lbl.pack(fill="x")
+            elif last is not None and last.get("summary"):
+                desc_lbl = tk.Label(txt, text=str(last.get("summary") or "")[:40], bg=C["side"], fg=C["muted"],
+                                    font=F(7.5), anchor="w", justify="left")
+                desc_lbl.pack(fill="x")
+            tint = [inner, txt, name_row, name_lbl] + ([desc_lbl] if desc_lbl is not None else []) + (
+                [run_lbl] if run_lbl is not None else [])
 
             # 悬停高亮只绑在最外层 item 上，并忽略进入子控件产生的 NotifyInferior 事件，
             # 否则鼠标在文字/图标间移动会反复触发 Enter/Leave，导致整行背景闪烁。
@@ -1820,7 +1899,8 @@ class ControllerApp:
 
             item.bind("<Enter>", hover_on)
             item.bind("<Leave>", hover_off)
-            for w in [item, inner, ico_box, ico_lbl, txt, name_row, name_lbl, desc_lbl] + ([run_lbl] if run_lbl is not None else []):
+            for w in [item, inner, ico_box, ico_lbl, txt, name_row, name_lbl] + (
+                    [desc_lbl] if desc_lbl is not None else []) + ([run_lbl] if run_lbl is not None else []):
                 try:
                     w.configure(cursor="hand2")
                 except Exception:  # noqa: BLE001
@@ -2478,6 +2558,8 @@ class ControllerApp:
 
     def _add_user_message(self, text: str, attachments_list: list):
         outer = tk.Frame(self.feed, bg=C["bg"])
+        tk.Label(outer, text="你", bg=C["green_bg"], fg=C["green_text"], font=F(7.8, "bold"),
+                 padx=6, pady=1).pack(anchor="e", padx=(0, 4), pady=(0, 2))
         bubble_bg, bubble_border = C["bubble_bg"], C["bubble_border"]
         bubble = tk.Frame(outer, bg=bubble_bg, highlightbackground=bubble_border, highlightthickness=1)
         bubble.pack(anchor="e", padx=(120, 0))
@@ -2513,8 +2595,12 @@ class ControllerApp:
                  fg=C["faint"], font=F(8.2)).pack(side="left")
         # v3.0.34：工具步骤统一收进白色圆角卡片（首次出现步骤时再显示，空卡片不占位）
         steps_card = RoundedBox(outer, bg=C["panel"], border=C["border"], radius=12, inset=5)
+        tk.Label(steps_card.body, text="工具步骤", bg=C["panel"], fg=C["muted"], font=F(7.8, "bold"),
+                 anchor="w").pack(fill="x", padx=9, pady=(5, 0))
         steps = tk.Frame(steps_card.body, bg=C["panel"])
-        steps.pack(fill="x", padx=9, pady=7)
+        steps.pack(fill="x", padx=9, pady=(2, 7))
+        evidence_holder = tk.Frame(outer, bg=C["bg"])
+        evidence_holder.pack(fill="x")
         proposals = tk.Frame(outer, bg=C["bg"])
         proposals.pack(fill="x")
         image_holder = tk.Frame(outer, bg=C["bg"])
@@ -2525,6 +2611,8 @@ class ControllerApp:
         preamble_holder.pack(fill="x")
         md_holder = tk.Frame(outer, bg=C["bg"])
         md_holder.pack(fill="x")
+        actions_holder = tk.Frame(outer, bg=C["bg"])
+        actions_holder.pack(fill="x")
         err_holder = tk.Frame(outer, bg=C["bg"])
         err_holder.pack(fill="x")
         thinking = tk.Frame(outer, bg=C["bg"])
@@ -2535,9 +2623,10 @@ class ControllerApp:
         tlabel.pack(side="left", padx=(5, 0))
         shell = {
             "outer": outer, "steps_card": steps_card, "steps": steps, "proposals": proposals,
-            "image_holder": image_holder,
+            "evidence_holder": evidence_holder, "image_holder": image_holder,
             "reason_holder": reason_holder,
             "preamble_holder": preamble_holder, "md_holder": md_holder, "md_card": None,
+            "actions_holder": actions_holder, "answer_tag": None,
             "err_holder": err_holder, "thinking": thinking, "spinner": sp, "thinking_lbl": tlabel,
             "md": None, "got_final": False, "got_error": False, "chips": [], "_reflow_w": 0,
             "stream": None, "got_delta": False, "delta_count": 0,
@@ -2650,6 +2739,8 @@ class ControllerApp:
         card.pack(fill="x", pady=(5, 3))
         inner = tk.Frame(card.body, bg=C["proposal_bg"])
         inner.pack(fill="x", padx=9, pady=5)
+        type_tag = tk.Label(inner, text="方案卡片", bg=C["proposal_bg"], fg=C["amber_text"], font=F(7.4, "bold"))
+        type_tag.pack(side="left", padx=(0, 5))
         badge = tk.Label(inner, text="待确认", bg=C["proposal_tag_bg"], fg=C["proposal_tag_fg"], font=F(8.0, "bold"),
                          padx=7, pady=2, bd=0, highlightthickness=0)
         badge.pack(side="left")
@@ -2691,7 +2782,7 @@ class ControllerApp:
             img_h = int(ev.get("height") or 0)
         except Exception:  # noqa: BLE001
             img_h = 0
-        title = ("📸 屏幕截屏" if src == "screenshot" else "🖼 读取图片") + f" · {device}"
+        title = ("截图 · 📸 屏幕截屏" if src == "screenshot" else "图片 · 🖼 读取图片") + f" · {device}"
         card = tk.Frame(holder, bg=C["panel"], highlightbackground=C["border"], highlightthickness=1)
         card.pack(anchor="w", fill="x", pady=(4, 2))
         tk.Label(card, text=f"{title} · {name}", bg=C["panel"], fg=C["text2"], font=F(8.8, "bold"),
@@ -2769,13 +2860,155 @@ class ControllerApp:
         else:
             show_toast(self.root, "图片文件不存在", 2400)
 
-    def _copy_text(self, text: str):
+    def _copy_text(self, text: str, ok_msg: str = "已复制路径"):
         try:
+            value = str(text or "")
+            if not value:
+                show_toast(self.root, "没有可复制的内容", 1600)
+                return
             self.root.clipboard_clear()
-            self.root.clipboard_append(str(text or ""))
-            show_toast(self.root, "已复制路径", 1400)
+            self.root.clipboard_append(value)
+            show_toast(self.root, ok_msg or "已复制", 1400)
         except Exception:  # noqa: BLE001
             pass
+
+    # ---- v3.0.58 增补：证据卡片 / 回答内联操作（打开路径、查看原图、复制命令、重新检测、创建快捷工具）
+    def _add_evidence_card(self, shell: dict, ev: dict):
+        """工具实测证据卡片：类型标签 + 标题 + 摘要 + 实测条目 + 内联操作按钮。"""
+        holder = shell.get("evidence_holder")
+        if holder is None or not isinstance(ev, dict):
+            return
+        ok = bool(ev.get("ok"))
+        card = tk.Frame(holder, bg=C["panel"], highlightbackground=C["border"], highlightthickness=1)
+        card.pack(fill="x", pady=(4, 2))
+        head = tk.Frame(card, bg=C["panel"])
+        head.pack(fill="x", padx=10, pady=(7, 2))
+        tk.Label(head, text="证据卡片", bg=C["blue_bg"], fg=C["blue_text"], font=F(7.6, "bold"),
+                 padx=6, pady=1).pack(side="left")
+        tk.Label(head, text=str(ev.get("title") or "工具实测"), bg=C["panel"], fg=C["text"],
+                 font=F(8.8, "bold"), anchor="w").pack(side="left", padx=(7, 0))
+        tk.Label(head, text="已完成" if ok else "未通过", bg=C["green_bg"] if ok else C["red_bg"],
+                 fg=C["green_text"] if ok else C["red_text"], font=F(7.6, "bold"),
+                 padx=6, pady=1).pack(side="right")
+        if ev.get("summary"):
+            tk.Label(card, text=str(ev.get("summary")), bg=C["panel"], fg=C["text2"], font=F(8.8),
+                     anchor="w", justify="left", wraplength=580).pack(fill="x", padx=10, pady=(0, 3))
+        items = [it for it in (ev.get("items") or []) if isinstance(it, dict)][:6]
+        if items:
+            box = tk.Frame(card, bg=C["border"])
+            box.pack(fill="x", padx=10, pady=(2, 4))
+            for ri, row in enumerate(items):
+                for ci, key in enumerate(("item", "value")):
+                    val = str(row.get(key, ""))
+                    lb = tk.Label(box, text=val, bg=C["panel"], fg=C["text"] if ci else C["muted"],
+                                  font=F(8.3, "bold" if ci == 0 else "normal"), justify="left", anchor="w",
+                                  wraplength=130 if ci == 0 else 390, padx=7, pady=3)
+                    lb.grid(row=ri, column=ci, sticky="nsew", padx=(0, 1) if ci == 0 else 0,
+                            pady=(0, 1) if ri < len(items) - 1 else 0)
+            box.grid_columnconfigure(0, weight=0)
+            box.grid_columnconfigure(1, weight=1)
+        actions = [a for a in (ev.get("actions") or []) if isinstance(a, dict)]
+        if actions:
+            bar = tk.Frame(card, bg=C["panel"])
+            bar.pack(fill="x", padx=8, pady=(0, 6))
+            self._render_answer_actions_into(bar, actions)
+        self._scroll_feed_soon()
+
+    def _render_answer_actions_into(self, bar: tk.Frame, actions: list):
+        for w in bar.winfo_children():
+            w.destroy()
+        for act in actions or []:
+            if not isinstance(act, dict) or not act.get("type"):
+                continue
+            label = str(act.get("label") or act.get("type"))
+            sub = ""
+            if act.get("type") == "copy_command" and act.get("title"):
+                sub = str(act.get("title")).replace("\n", " ")[:18]
+            elif act.get("type") == "quick_tool" and act.get("name"):
+                sub = str(act.get("name"))[:18]
+            text = label + (" · " + sub if sub else "")
+            btn = PillButton(bar, text, command=lambda a=dict(act): self._handle_answer_action(a),
+                             bg=C["panel"], fg=C["text2"], hover_bg=C["hover"], border=C["border"],
+                             font=F(8.0), padx=8, pady=3, radius=9)
+            btn.pack(side="left", padx=(0, 6), pady=(0, 2))
+
+    def _render_answer_actions(self, shell: dict, actions: list):
+        holder = shell.get("actions_holder")
+        if holder is None:
+            return
+        for w in holder.winfo_children():
+            w.destroy()
+        acts = [a for a in (actions or []) if isinstance(a, dict) and a.get("type")]
+        if not acts:
+            try:
+                holder.pack_forget()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        try:
+            if not holder.winfo_manager():
+                holder.pack(fill="x")
+        except Exception:  # noqa: BLE001
+            pass
+        tag_row = tk.Frame(holder, bg=C["bg"])
+        tag_row.pack(fill="x", padx=(36, 8), pady=(0, 3))
+        tk.Label(tag_row, text="可用操作", bg=C["bg"], fg=C["faint"], font=F(7.8, "bold")).pack(side="left")
+        bar = tk.Frame(holder, bg=C["bg"])
+        bar.pack(fill="x", padx=(36, 8), pady=(0, 6))
+        self._render_answer_actions_into(bar, acts)
+
+    def _handle_answer_action(self, act: dict):
+        t = str((act or {}).get("type") or "")
+        try:
+            if t == "copy_command":
+                ok_msg = "已复制修改命令" if act.get("label") == "复制修改命令" else "已复制命令"
+                self._copy_text(str(act.get("text") or ""), ok_msg)
+            elif t == "open_path":
+                self._open_local_path(str(act.get("path") or ""))
+            elif t == "view_image":
+                path = str(act.get("path") or "")
+                if path and os.path.isfile(path):
+                    self._open_image_path(path)
+                else:
+                    show_toast(self.root, "图片已在本轮对话中显示，可点击图片预览", 2400)
+            elif t == "recheck":
+                self.run_check(str(act.get("module") or ""))
+            elif t == "quick_tool":
+                self._create_quick_tool(str(act.get("name") or ""), str(act.get("target") or ""),
+                                        str(act.get("kind") or ""))
+        except Exception as exc:  # noqa: BLE001
+            show_toast(self.root, f"操作失败：{exc}", 3000)
+
+    def _open_local_path(self, path: str):
+        target = str(path or "").strip()
+        if not target or not os.path.exists(target):
+            show_toast(self.root, "路径不存在：" + target, 2800)
+            return
+        try:
+            os.startfile(target)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            show_toast(self.root, f"打开路径失败：{exc}", 2800)
+
+    def _create_quick_tool(self, name: str, target: str, kind: str = ""):
+        if not target:
+            return
+
+        def work():
+            return quick_tools.add_tool(name, target, kind)
+
+        def done(tool):
+            show_toast(self.root, "已创建快捷工具：" + str((tool or {}).get("name") or name or target), 2800)
+            win = getattr(self, "_tools_win", None)
+            if win is not None and hasattr(win, "refresh"):
+                try:
+                    win.refresh()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def fail(exc):
+            show_toast(self.root, f"创建快捷工具失败：{exc}", 3400)
+
+        self._run_async(work, done, fail)
 
     def _add_error_box(self, shell: dict, title: str, message: str, retryable: bool = True):
         shell["got_error"] = True
@@ -2881,6 +3114,8 @@ class ControllerApp:
                 label = ev.get("label") or ev.get("name") or "工具"
                 self._finish_tool_chip(shell, label, bool(ev.get("ok")), ev.get("summary") or "",
                                        blocked=bool(ev.get("blocked")))
+                if ev.get("evidence"):
+                    self._add_evidence_card(shell, ev.get("evidence") or {})
                 self._set_thinking(shell, "正在分析证据…")
             elif etype == "proposal":
                 fix = ev.get("fix") or {}
@@ -2894,6 +3129,8 @@ class ControllerApp:
                 self._collapse_reason(shell)
                 self._discard_stream(shell)
                 self._render_md_card(shell, content)
+                if ev.get("actions"):
+                    self._render_answer_actions(shell, ev.get("actions") or [])
                 shell["got_final"] = True
                 self._hide_thinking(shell)
                 self.root.after(60, self.feed_scroll.scroll_to_bottom)
@@ -3218,14 +3455,25 @@ class ControllerApp:
                 old_md.destroy()
             except Exception:  # noqa: BLE001
                 pass
+        old_tag = shell.get("answer_tag")
+        if old_tag is not None:
+            try:
+                old_tag.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        shell["answer_tag"] = None
         shell["md_card"] = None
         shell["md"] = None
 
     def _render_md_card(self, shell: dict, content: str):
         """v3.0.36：最终回答直接排版在对话背景上（类 Codex 文档样式，无卡片底纹；MarkdownText 仍存于 shell['md']）。"""
         self._clear_md_card(shell)
+        tag = tk.Label(shell["md_holder"], text="助手回答", bg=C["green_bg"], fg=C["green_text"],
+                       font=F(7.8, "bold"), padx=6, pady=1)
+        tag.pack(anchor="w", padx=(36, 8), pady=(4, 2))
+        shell["answer_tag"] = tag
         md = MarkdownText(shell["md_holder"], base_size=10, bg=C["bg"])
-        md.pack(fill="x", padx=(36, 8), pady=(2, 10))
+        md.pack(fill="x", padx=(36, 8), pady=(0, 10))
         md.render(content)
         shell["md"] = md
         shell["md_card"] = None
@@ -3307,11 +3555,15 @@ class ControllerApp:
 
         def done(result):
             try:
+                card = checks.check_summary_card(result)
+                card["id"] = module_id
+                card["ran"] = True
+                self.check_last[module_id] = card
                 if not inner.winfo_exists():
                     return
                 for w in inner.winfo_children():
                     w.destroy()
-                self._render_check_card(inner, result)
+                self._render_check_card(inner, result, card)
             finally:
                 self.check_running.discard(module_id)
                 self.render_check_list()
@@ -3332,17 +3584,27 @@ class ControllerApp:
 
         self._run_async(work, done, fail)
 
-    def _render_check_card(self, parent, res: dict):
+    def _render_check_card(self, parent, res: dict, summary_card: dict | None = None):
+        """体检摘要卡：评分等级 + 摘要 + 问题计数 + 关键问题（完整发现与证据可展开，不再直接铺开大量日志）。"""
         bg = C["panel"]
         score = int(res.get("score") or 0)
-        score_bg, score_fg = (C["green_bg"], C["green_text"]) if score >= 85 else (
-            (C["amber_bg"], C["amber_text"]) if score >= 65 else (C["red_bg"], C["red_text"]))
+        level = "good" if score >= 85 else ("mid" if score >= 65 else "low")
+        score_bg, score_fg = (C["green_bg"], C["green_text"]) if level == "good" else (
+            (C["amber_bg"], C["amber_text"]) if level == "mid" else (C["red_bg"], C["red_text"]))
+        card = summary_card if isinstance(summary_card, dict) else checks.check_summary_card(res)
+        findings = [f for f in (res.get("findings") or []) if isinstance(f, dict)]
+        errors = [f for f in findings if f.get("level") == "error"]
+        warns = [f for f in findings if f.get("level") == "warn"]
+        infos = [f for f in findings if f.get("level") == "info"]
+        oks = [f for f in findings if f.get("level") == "ok"]
         head = tk.Frame(parent, bg=bg)
         head.pack(fill="x")
         left = tk.Frame(head, bg=bg)
         left.pack(side="left", fill="x", expand=True)
         meta = next((m for m in self.modules if m.get("id") == res.get("module")), None)
         ico = MODULE_ICONS.get((meta or {}).get("icon", "heart"), "🩺")
+        tk.Label(left, text="体检摘要", bg=C["green_bg"], fg=C["green_text"], font=F(7.8, "bold"),
+                 padx=6, pady=1).pack(side="left", padx=(0, 6))
         tk.Label(left, text=f"{ico}  {res.get('name') or ''}", bg=bg, fg=C["text"], font=F(10.5, "bold"),
                  anchor="w").pack(side="left")
         dev_info = res.get("device") or {}
@@ -3357,15 +3619,32 @@ class ControllerApp:
         if t:
             tk.Label(right, text=t, bg=bg, fg=C["faint"], font=F(8.2)).pack(side="left", padx=(7, 0))
         tk.Label(parent, text=res.get("summary") or "", bg=bg, fg=C["text2"], font=F(9.3), anchor="w",
-                 justify="left", wraplength=620).pack(fill="x", pady=(6, 4))
+                 justify="left", wraplength=620).pack(fill="x", pady=(6, 3))
+        counts = tk.Frame(parent, bg=bg)
+        counts.pack(fill="x", pady=(0, 4))
+        for label_text, num, fg, bgc in (
+            ("严重", len(errors), C["red_text"], C["red_bg"]),
+            ("注意", len(warns), C["amber_text"], C["amber_bg"]),
+            ("提示", len(infos), C["blue_text"], C["blue_bg"]),
+            ("正常", len(oks), C["green_text"], C["green_bg"]),
+        ):
+            tk.Label(counts, text=f"{label_text} {num}", bg=bgc if num else bg, fg=fg if num else C["faint"],
+                     font=F(8, "bold"), padx=7, pady=1).pack(side="left", padx=(0, 6))
+        saved_path = str(res.get("saved_path") or "").strip()
+        if saved_path:
+            sp_row = tk.Frame(parent, bg=bg)
+            sp_row.pack(fill="x", pady=(0, 3))
+            tk.Label(sp_row, text="报告已保存：", bg=bg, fg=C["muted"], font=F(8.4)).pack(side="left")
+            tk.Label(sp_row, text=saved_path, bg=bg, fg=C["text2"], font=F(8.4), anchor="w",
+                     justify="left", wraplength=540).pack(side="left", fill="x", expand=True)
 
-        for f in res.get("findings") or []:
-            level = f.get("level") or "info"
+        def finding_row(frame, f):
+            lv = f.get("level") or "info"
             color, mark = {
                 "ok": (C["green_text"], "✓"), "warn": (C["amber_text"], "!"),
                 "error": (C["red_text"], "✕"), "info": (C["blue_text"], "i"),
-            }.get(level, (C["muted"], "•"))
-            row = tk.Frame(parent, bg=bg)
+            }.get(lv, (C["muted"], "•"))
+            row = tk.Frame(frame, bg=bg)
             row.pack(fill="x", pady=2)
             tk.Label(row, text=mark, bg=bg, fg=color, font=F(9.3, "bold"), width=2, anchor="n").pack(side="left", anchor="n")
             body = tk.Frame(row, bg=bg)
@@ -3376,21 +3655,33 @@ class ControllerApp:
                 tk.Label(body, text=f.get("detail"), bg=bg, fg=C["muted"], font=F(8.6), anchor="w",
                          justify="left", wraplength=580).pack(fill="x")
 
+        key_findings = card.get("key_findings") if isinstance(card.get("key_findings"), list) else []
+        if not key_findings:
+            key_findings = (errors + warns)[:3]
+        if key_findings:
+            key_box = tk.Frame(parent, bg=bg)
+            key_box.pack(fill="x")
+            for f in key_findings[:3]:
+                finding_row(key_box, f)
         ev = res.get("evidence") or []
-        holder = tk.Frame(parent, bg=bg)
-        holder.pack(fill="x")
-        if ev:
-            state_box = {"open": False, "frame": None}
-            btn = tk.Label(parent, text=f"查看实测证据（{len(ev)} 项）", bg=bg, fg=C["blue_text"],
-                           font=F(8.8), cursor="hand2", anchor="w")
-            btn.pack(anchor="w", pady=(5, 0))
+        detail_holder = tk.Frame(parent, bg=bg)
+        detail_holder.pack(fill="x")
+        state_box = {"open": False, "frame": None}
+        summary_label = f"查看完整结果（发现 {len(findings)} 项 · 实测证据 {len(ev)} 项）"
+        detail_btn = tk.Label(parent, text=summary_label, bg=bg, fg=C["blue_text"],
+                              font=F(8.8), cursor="hand2", anchor="w")
+        detail_btn.pack(anchor="w", pady=(5, 0))
 
-            def build_table(frame):
+        def build_details(frame):
+            all_box = tk.Frame(frame, bg=bg)
+            all_box.pack(fill="x")
+            for f in findings:
+                finding_row(all_box, f)
+            if ev:
                 box = tk.Frame(frame, bg=C["border"])
                 box.pack(fill="x", pady=(4, 2))
                 for ri, row in enumerate([{"item": "项目", "value": "实测结果"}] + ev):
                     is_head = ri == 0
-                    lbls = []
                     for ci, key in enumerate(("item", "value")):
                         val = str(row.get(key, ""))
                         lb = tk.Label(box, text=val, bg="#f9fafb" if is_head else bg, fg=C["text"],
@@ -3398,29 +3689,30 @@ class ControllerApp:
                                       wraplength=120 if ci == 0 else 400, padx=7, pady=3)
                         lb.grid(row=ri, column=ci, sticky="nsew", padx=(0, 1) if ci == 0 else 0,
                                 pady=(0, 1) if ri < len(ev) else 0)
-                        lbls.append(lb)
                 box.grid_columnconfigure(0, weight=0)
                 box.grid_columnconfigure(1, weight=1)
 
-            def toggle(_e=None):
-                if state_box["open"]:
-                    if state_box["frame"] is not None:
-                        state_box["frame"].pack_forget()
-                    state_box["open"] = False
-                    btn.configure(text=f"查看实测证据（{len(ev)} 项）")
-                else:
-                    if state_box["frame"] is None:
-                        state_box["frame"] = tk.Frame(holder, bg=bg)
-                        build_table(state_box["frame"])
-                    state_box["frame"].pack(fill="x")
-                    state_box["open"] = True
-                    btn.configure(text="收起实测证据")
-                self.root.after(40, self.feed_scroll.scroll_to_bottom)
+        def toggle_details(_e=None):
+            if state_box["open"]:
+                if state_box["frame"] is not None:
+                    state_box["frame"].pack_forget()
+                state_box["open"] = False
+                detail_btn.configure(text=summary_label)
+            else:
+                if state_box["frame"] is None:
+                    state_box["frame"] = tk.Frame(detail_holder, bg=bg)
+                    build_details(state_box["frame"])
+                state_box["frame"].pack(fill="x")
+                state_box["open"] = True
+                detail_btn.configure(text="收起完整结果")
+            self.root.after(40, self.feed_scroll.scroll_to_bottom)
 
-            btn.bind("<Button-1>", toggle)
-
+        detail_btn.bind("<Button-1>", toggle_details)
         foot = tk.Frame(parent, bg=bg)
         foot.pack(fill="x", pady=(5, 0))
+        link_label(foot, "复制摘要", lambda: self._copy_text(
+            f"体检摘要 · {res.get('name') or ''} · 健康度 {score}：{res.get('summary') or ''}", "已复制体检摘要"),
+            bg=bg, font=F(8.5)).pack(side="left", padx=(0, 10))
         link_label(foot, "重新检测", lambda: self.run_check(res.get("module") or ""), bg=bg, font=F(8.5)).pack(side="left")
 
     # ---- 命令行面板
@@ -5875,26 +6167,39 @@ class ControllerApp:
             tag = datetime.now().strftime("%Y%m%d_%H%M")
             initial_file = f"排障报告_{scope_tag}_{tag}.md"
         target = filedialog.asksaveasfilename(
-            parent=self.root, title="导出排障报告", initialfile=initial_file,
-            defaultextension=".md", filetypes=[("Markdown 文件", "*.md")],
+            parent=self.root, title="导出排障报告（可选择 .md / .html / .pdf）", initialfile=initial_file,
+            defaultextension=".md",
+            filetypes=[("Markdown 文件", "*.md"), ("HTML 网页（含诊断摘要首页）", "*.html"),
+                       ("PDF 文档（含诊断摘要首页）", "*.pdf")],
         )
         if not target:
             return
+        ext = Path(str(target)).suffix.lower()
+        out_fmt = "html" if ext == ".html" else ("pdf" if ext == ".pdf" else "md")
         show_toast(self.root, "正在生成排障报告…", 1600)
         want_label = dev_label if scope == "current" else None
 
         def work():
-            return report.build_report(scope=scope, device=want_label, device_id=want_id,
-                                       since=since, until=until)
+            md = report.build_report(scope=scope, device=want_label, device_id=want_id,
+                                     since=since, until=until)
+            if out_fmt == "html":
+                return report.report_to_html(markdown=md)
+            if out_fmt == "pdf":
+                return report.report_pdf_bytes(report.report_to_html(markdown=md))
+            return md
 
-        def done(md):
+        def done(payload):
             try:
-                Path(target).write_text(md, encoding="utf-8")
+                if out_fmt == "pdf":
+                    Path(target).write_bytes(payload)
+                else:
+                    Path(target).write_text(payload, encoding="utf-8")
                 self.last_report_export = str(target)
                 self._save_ui_state()
                 scope_desc = f"当前设备「{label}」" if scope == "current" else ("当前会话（本次诊断）" if scope == "session" else "全部设备")
                 range_desc = f"（{since[:10]} 起）" if since else ""
-                show_toast(self.root, f"报告已导出（{scope_desc}{range_desc}）：{target}", 3800)
+                fmt_desc = {"html": "HTML 网页", "pdf": "PDF 文档"}.get(out_fmt, "Markdown")
+                show_toast(self.root, f"报告已导出（{fmt_desc} · {scope_desc}{range_desc}）：{target}", 3800)
             except Exception as exc:  # noqa: BLE001
                 show_toast(self.root, f"写入报告失败：{exc}", 4200)
 

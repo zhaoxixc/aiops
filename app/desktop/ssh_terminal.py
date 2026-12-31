@@ -493,6 +493,8 @@ class SshTerminalWindow:
                 self.upload_btn = b
             elif text == "下载":
                 self.download_btn = b
+        # v3.0.58 增补：断点续传入口保留在终端右键菜单「续传上次传输」（不改变工具栏 3 按钮布局）
+        self._last_resumable_tid = ""
         self._terminal_tip = tk.Label(bar, text="", bg=bg, fg=C["faint"], font=F(8))
 
         # ---- 底部区域（先占位，终端画布再填满剩余高度）：AI 状态 / AI 输入栏 / AI 结果面板（v3.0.55 移除底部提示行）
@@ -2570,6 +2572,8 @@ class SshTerminalWindow:
                       "disabled": not alive})
         items.append({"label": "从主机下载文件…", "icon": "download", "command": self._download_file,
                       "disabled": not alive})
+        items.append({"label": "续传上次传输", "icon": "download", "command": self._resume_transfer,
+                      "disabled": not bool(getattr(self, "_last_resumable_tid", ""))})
         items.append("sep")
         items.append({"label": "导出终端输出…", "icon": "export", "command": self._export_output})
         items.append({"label": "清屏", "icon": "clear", "command": self._clear_view})
@@ -2948,6 +2952,7 @@ class SshTerminalWindow:
             self._set_status(f"上传失败：{exc}", level="error")
             show_toast(self.win, f"上传失败：{exc}", 3600)
             return None
+        self._clear_resumable_transfer()
         self._set_status(f"正在上传 {len(paths)} 个文件到 {rdir}…", level="warn")
         threading.Thread(target=self._watch_transfer, args=(str(info.get("id") or ""),),
                          name="tk-ssh-upload", daemon=True).start()
@@ -2984,6 +2989,7 @@ class SshTerminalWindow:
             self._set_status(f"下载失败：{exc}", level="error")
             show_toast(self.win, f"下载失败：{exc}", 3600)
             return None
+        self._clear_resumable_transfer()
         self._set_status(f"正在从主机下载 {rpath}…", level="warn")
         threading.Thread(target=self._watch_transfer, args=(str(info.get("id") or ""),),
                          name="tk-ssh-download", daemon=True).start()
@@ -3001,10 +3007,68 @@ class SshTerminalWindow:
             return None
         return self._start_download_path(str(remote_path).strip())
 
+    @staticmethod
+    def _transfer_progress_text(info: dict) -> str:
+        """格式化传输进度行：百分比 / 已传÷总量 / 速度 / 剩余时间 / 文件序号 / 当前文件。"""
+        p = (info or {}).get("progress") or {}
+        verb = "下载" if str((info or {}).get("direction") or "") == "download" else "上传"
+        try:
+            pct = max(0, min(100, int(round(float(p.get("percent") or 0)))))
+        except Exception:  # noqa: BLE001
+            pct = 0
+        bits = [f"正在{verb} {pct}%"]
+        total = int(p.get("total") or 0)
+        if total > 0:
+            bits.append(f"{ssh._fmt_transfer_bytes(p.get('transferred'))} / {ssh._fmt_transfer_bytes(total)}")
+        speed = int(p.get("speed") or 0)
+        if speed > 0:
+            bits.append(f"{ssh._fmt_transfer_bytes(speed)}/s")
+        if p.get("eta") is not None:
+            bits.append("剩余 " + ssh._fmt_transfer_eta(p.get("eta")))
+        if p.get("files_total"):
+            bits.append(f"文件 {int(p.get('files_done') or 0)}/{int(p.get('files_total') or 0)}")
+        if p.get("current"):
+            bits.append(str(p.get("current"))[:28])
+        if p.get("resumed_files") or p.get("resumed_from"):
+            bits.append("续传自 " + (f"{int(p.get('resumed_files') or 0)} 个已完成文件"
+                                     if p.get("resumed_files") else ssh._fmt_transfer_bytes(p.get("resumed_from"))))
+        return " · ".join(bits)
+
+    def _clear_resumable_transfer(self):
+        self._last_resumable_tid = ""
+
+    def _set_resumable_transfer(self, tid: str):
+        self._last_resumable_tid = str(tid or "")
+
+    def _resume_transfer(self):
+        """续传上次中断的文件传输（已完成的文件不重复传输）。"""
+        tid = str(getattr(self, "_last_resumable_tid", "") or "")
+        if not tid:
+            self._set_status("没有可续传的文件传输任务", level="warn")
+            show_toast(self.win, "没有可续传的文件传输任务", 2400)
+            return None
+        try:
+            info = ssh.resume_transfer(tid)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"续传失败：{exc}", level="error")
+            show_toast(self.win, f"续传失败：{exc}", 3600)
+            return None
+        self._clear_resumable_transfer()
+        try:
+            ssh.release_transfer(tid)
+        except Exception:  # noqa: BLE001
+            pass
+        new_tid = str(info.get("id") or "")
+        self._set_status("正在续传上次中断的传输…", level="warn")
+        threading.Thread(target=self._watch_transfer, args=(new_tid,),
+                         name="tk-ssh-resume", daemon=True).start()
+        return info
+
     def _watch_transfer(self, tid: str):
         if not tid:
             return
         deadline = time.time() + 30 * 60
+        last_ui = 0.0
         while not self.closed and time.time() < deadline:
             try:
                 info = ssh.transfer_info(tid)
@@ -3017,6 +3081,14 @@ class SshTerminalWindow:
                     except Exception:  # noqa: BLE001
                         pass
                 return
+            now = time.time()
+            if now - last_ui >= 0.25:
+                last_ui = now
+                line = self._transfer_progress_text(info)
+                try:
+                    self.controller._post(lambda text=line: self._set_status(text, level="warn"))
+                except Exception:  # noqa: BLE001
+                    pass
             time.sleep(0.15)
 
     def download_files_to(self, tid: str, folder: str):
@@ -3055,20 +3127,31 @@ class SshTerminalWindow:
         err = str(info.get("error") or msg or "传输失败")
         verb = "上传" if direction == "upload" else "下载"
         if state != "done":
+            can_resume = bool(info.get("resumable") or (info.get("progress") or {}).get("resumable"))
+            resume_tip = "（可右键终端选择「续传上次传输」继续）" if can_resume else ""
             if state == "cancelled":
-                self._set_status("已取消文件传输", level="warn")
+                self._set_status("已取消文件传输" + resume_tip, level="warn")
             else:
-                self._set_status(f"文件{verb}失败：{err}", level="error")
-                show_toast(self.win, f"文件{verb}失败：{err}", 3800)
-            try:
-                ssh.release_transfer(tid)
-            except Exception:  # noqa: BLE001
-                pass
+                self._set_status(f"文件{verb}失败：{err}" + resume_tip, level="error")
+                show_toast(self.win, f"文件{verb}失败：{err}" + resume_tip, 3800)
+            if can_resume:
+                self._set_resumable_transfer(tid)
+            else:
+                self._clear_resumable_transfer()
+                try:
+                    ssh.release_transfer(tid)
+                except Exception:  # noqa: BLE001
+                    pass
             return
+        self._clear_resumable_transfer()
         if direction == "upload":
             text = msg or "文件已上传"
             self._set_status(text, level="ok")
             show_toast(self.win, text, 2800)
+            try:
+                ssh.release_transfer(tid)
+            except Exception:  # noqa: BLE001
+                pass
             return
         folder = filedialog.askdirectory(parent=self.win, title="选择下载文件的保存位置")
         if not folder:

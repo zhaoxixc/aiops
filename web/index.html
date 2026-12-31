@@ -84,7 +84,7 @@
     </div>
 
     <div class="side-block grow">
-      <div class="side-head"><span>一键体检</span><span class="side-count">只读检查</span></div>
+      <div class="side-head"><span>一键体检</span><span class="side-head-right"><span class="side-count" id="checkOverall">只读检查</span><button class="ghost-btn small check-toggle" id="btnCheckToggle" type="button" title="收起为体检摘要列表（仅显示名称、健康度与问题数）">收起</button></span></div>
       <div class="chips" id="checkFilters">
         <button class="chip active" data-cat="全部">全部</button>
         <button class="chip" data-cat="常用">常用</button>
@@ -209,6 +209,12 @@
                 <button class="ghost-btn small" id="btnSshDownload" type="button" title="从 SSH 主机下载文件或目录到本地" disabled>下载</button>
                 <button class="ghost-btn small" id="btnSshExport" type="button" title="导出终端输出为文本文件（UTF-8 BOM + CRLF）">导出</button>
               </div>
+            </div>
+            <div class="ssh-transfer-bar hidden" id="sshTransferBar">
+              <div class="ssh-progress"><div class="ssh-progress-fill" id="sshProgressFill"></div></div>
+              <span class="ssh-progress-text" id="sshProgressText"></span>
+              <button class="ghost-btn small" id="btnSshCancelTransfer" type="button" title="取消当前文件传输（已完成的文件可续传）">取消传输</button>
+              <button class="ghost-btn small" id="btnSshResumeTransfer" type="button" title="继续上次中断的文件传输（已完成的文件不重复传输）">续传</button>
             </div>
             <div class="ssh-screen" id="sshScreen" tabindex="0" aria-label="SSH 终端输出" title="点击终端后可直接键盘输入；鼠标拖动可选中文本，Ctrl+C / Ctrl+Shift+C 复制；Ctrl+V 粘贴；支持 Ctrl+A / Ctrl+E / Ctrl+U / Ctrl+K / Ctrl+W 等常用快捷键；可把本地文件拖入终端直接上传；右键可复制/粘贴/粘贴并回车/导出/清屏（类似执行 clear 命令：清空屏幕与回滚历史并在顶部保留提示符）">
               <div class="ssh-lines" id="sshLines"></div>
@@ -629,7 +635,7 @@
 <div class="modal-mask hidden" id="reportModal"><div class="modal report-modal">
   <div class="modal-head"><strong>导出排障报告</strong><button class="ghost-btn" id="closeReportModal">×</button></div>
   <div class="modal-body">
-    <p class="modal-hint">报告包含排查记录及修复、还原结果。可按时间范围筛选并按设备查看记录数量；「导出当前会话」只包含本次诊断（自上次「新会话」以来）的记录；新会话只清空当前对话，累计导出报告记录可在这里按当前设备或全部范围清理。</p>
+    <p class="modal-hint">报告包含诊断摘要首页（设备信息、主要问题、处理结果、证据索引、时间轴）与排查记录、修复及还原结果，支持 Markdown / HTML / PDF 格式。可按时间范围筛选并按设备查看记录数量；「导出当前会话」只包含本次诊断（自上次「新会话」以来）的记录；新会话只清空当前对话，累计导出报告记录可在这里按当前设备或全部范围清理。</p>
     <div class="report-range-row">
       <label>时间范围
         <select id="reportRange">
@@ -637,6 +643,13 @@
           <option value="7">最近 7 天</option>
           <option value="30">最近 30 天</option>
           <option value="90">最近 90 天</option>
+        </select>
+      </label>
+      <label>导出格式
+        <select id="reportFormat">
+          <option value="md">Markdown（.md）</option>
+          <option value="html">HTML 网页（.html）</option>
+          <option value="pdf">PDF 文档（.pdf）</option>
         </select>
       </label>
     </div>

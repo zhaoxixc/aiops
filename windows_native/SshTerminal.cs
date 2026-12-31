@@ -1410,6 +1410,7 @@ namespace WindowsAIAssistant.Native
             private int aiLogHeight = 190, aiDragStartHeight = 190;
             private const int AiLogDefaultH = 190, AiLogMinH = 80, AiSplitterRowH = 7;
             private ContextMenuStrip viewMenu;
+            private string lastResumableTid = "";
             private bool aiBusy;
             private string aiRequestId = "";
             private int aiStepIndex;
@@ -1488,6 +1489,7 @@ namespace WindowsAIAssistant.Native
                 viewMenu.Items.Add(new ToolStripSeparator());
                 viewMenu.Items.Add("上传文件到主机…", null, delegate { window.Observe(UploadDialogAsync()); });
                 viewMenu.Items.Add("从主机下载文件…", null, delegate { window.Observe(DownloadDialogAsync()); });
+                viewMenu.Items.Add("续传上次传输（断点续传）", null, delegate { window.Observe(ResumeLastTransferAsync()); });
                 viewMenu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
                 {
                     if (viewMenu.Items.Count > 0) viewMenu.Items[0].Enabled = view.HasSelection();
@@ -2940,6 +2942,7 @@ namespace WindowsAIAssistant.Native
                 var list = new List<string>();
                 if (paths != null) foreach (string p in paths) if (!String.IsNullOrWhiteSpace(p)) list.Add(p.Trim());
                 if (list.Count == 0) { SetStatus("请选择要上传的本地文件", Theme.Amber); return null; }
+                lastResumableTid = "";
                 SetStatus("正在上传 " + list.Count.ToString(CultureInfo.InvariantCulture) + " 个文件到 " + dir + "…", Theme.Muted);
                 Dictionary<string, object> r;
                 try { r = await window.backend.Post("api/ssh/upload", J.Make("id", sessionId, "paths", list.ToArray(), "remote_dir", dir)); }
@@ -2950,6 +2953,7 @@ namespace WindowsAIAssistant.Native
                     string msg = J.Str(info, "message", "文件已上传");
                     SetStatus(msg, Theme.Green);
                     window.SetStatus(msg);
+                    try { await window.backend.Post("api/ssh/transfer/release", J.Make("id", J.Str(info, "id"))); } catch { }
                 }
                 return info;
             }
@@ -2967,11 +2971,19 @@ namespace WindowsAIAssistant.Native
             internal async Task<string> StartDownloadAsync(string remotePath)
             {
                 if (!alive || sessionId.Length == 0) { SetStatus("SSH 未连接，无法下载文件", Theme.Amber); return ""; }
+                lastResumableTid = "";
                 SetStatus("正在从主机下载 " + remotePath + "…", Theme.Muted);
                 Dictionary<string, object> start;
                 try { start = await window.backend.Post("api/ssh/download", J.Make("id", sessionId, "remote_path", remotePath)); }
                 catch (Exception ex) { SetStatus("下载失败：" + ex.Message, Theme.Red); window.ShowNotice(dlg, "下载文件失败", ex.Message); return ""; }
                 Dictionary<string, object> info = await WaitTransferAsync(start, "download");
+                if (info == null) return "";
+                return await SaveDownloadedAsync(info);
+            }
+
+            // v3.0.58 增补：下载完成后的保存 / 打开 / 释放逻辑（首传与续传共用）
+            private async Task<string> SaveDownloadedAsync(Dictionary<string, object> info)
+            {
                 if (info == null) return "";
                 List<Dictionary<string, object>> files = J.List(info, "files");
                 string tid = J.Str(info, "id");
@@ -3018,10 +3030,52 @@ namespace WindowsAIAssistant.Native
                 return savePath;
             }
 
+            private static long TransferLong(Dictionary<string, object> obj, string key)
+            {
+                long n; return Int64.TryParse(J.Str(obj, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out n) ? n : 0L;
+            }
+            private static string TransferBytes(long value)
+            {
+                if (value >= 1024L * 1024L * 1024L) return (value / (1024.0 * 1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture) + " GB";
+                if (value >= 1024L * 1024L) return (value / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture) + " MB";
+                if (value >= 1024L) return (value / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
+                return value.ToString(CultureInfo.InvariantCulture) + " B";
+            }
+            private static string TransferEta(int seconds)
+            {
+                if (seconds < 0) return "";
+                if (seconds >= 3600) return (seconds / 3600).ToString(CultureInfo.InvariantCulture) + ":" + ((seconds % 3600) / 60).ToString("00", CultureInfo.InvariantCulture) + ":" + (seconds % 60).ToString("00", CultureInfo.InvariantCulture);
+                return (seconds / 60).ToString(CultureInfo.InvariantCulture) + ":" + (seconds % 60).ToString("00", CultureInfo.InvariantCulture);
+            }
+            // v3.0.58 增补：格式化传输进度（百分比 / 已传÷总量 / 速度 / 剩余时间 / 文件序号 / 当前文件）
+            private static string TransferProgressText(Dictionary<string, object> info, string verb)
+            {
+                if (info == null) return "";
+                Dictionary<string, object> p = J.Map(info, "progress");
+                if (p.Count == 0) return "";
+                var bits = new List<string>();
+                int pct = J.Int(p, "percent", 0); if (pct < 0) pct = 0; if (pct > 100) pct = 100;
+                bits.Add("正在" + verb + " " + pct.ToString(CultureInfo.InvariantCulture) + "%");
+                long total = TransferLong(p, "total");
+                if (total > 0) bits.Add(TransferBytes(TransferLong(p, "transferred")) + " / " + TransferBytes(total));
+                long speed = TransferLong(p, "speed");
+                if (speed > 0) bits.Add(TransferBytes(speed) + "/s");
+                if (J.Get(p, "eta") != null && J.Str(p, "eta").Length > 0) bits.Add("剩余 " + TransferEta(J.Int(p, "eta", 0)));
+                int filesTotal = J.Int(p, "files_total", 0);
+                if (filesTotal > 0) bits.Add("文件 " + J.Int(p, "files_done", 0).ToString(CultureInfo.InvariantCulture) + "/" + filesTotal.ToString(CultureInfo.InvariantCulture));
+                string current = J.Str(p, "current");
+                if (current.Length > 0) bits.Add(current.Length > 28 ? current.Substring(0, 28) + "…" : current);
+                int resumedFiles = J.Int(p, "resumed_files", 0);
+                if (resumedFiles > 0) bits.Add("续传自 " + resumedFiles.ToString(CultureInfo.InvariantCulture) + " 个已完成文件");
+                else { long resumedFrom = TransferLong(p, "resumed_from"); if (resumedFrom > 0) bits.Add("续传自 " + TransferBytes(resumedFrom)); }
+                return String.Join(" · ", bits.ToArray());
+            }
+
             private async Task<Dictionary<string, object>> WaitTransferAsync(Dictionary<string, object> start, string direction)
             {
-                string verb = direction == "upload" ? "上传" : "下载";
                 Dictionary<string, object> info = start == null ? null : J.Map(start, "transfer");
+                if (info != null && J.Str(info, "direction").Length > 0) direction = J.Str(info, "direction");
+                string verb = direction == "upload" ? "上传" : "下载";
                 string tid = info == null ? "" : J.Str(info, "id");
                 if (tid.Length == 0) { SetStatus(verb + "失败：未返回传输任务", Theme.Red); return null; }
                 DateTime deadline = DateTime.UtcNow.AddMinutes(30);
@@ -3029,7 +3083,8 @@ namespace WindowsAIAssistant.Native
                 {
                     string state = info == null ? "" : J.Str(info, "state");
                     if (state != "running") break;
-                    string label = info == null ? "" : J.Str(info, "message", "正在" + verb + "…");
+                    string label = info == null ? "" : TransferProgressText(info, verb);
+                    if (label.Length == 0 && info != null) label = J.Str(info, "message", "正在" + verb + "…");
                     try { SetStatus(label.Length > 0 ? label : ("正在" + verb + "…"), Theme.Muted); } catch { }
                     await Task.Delay(220);
                     try
@@ -3041,12 +3096,54 @@ namespace WindowsAIAssistant.Native
                 }
                 string finalState = info == null ? "" : J.Str(info, "state");
                 if (finalState == "done") return info;
-                if (finalState == "running") { SetStatus(verb + "超时", Theme.Red); return null; }
-                string err = info == null ? "" : J.Str(info, "error", J.Str(info, "message", verb + "失败"));
-                SetStatus(verb + "失败：" + err, Theme.Red);
-                window.ShowNotice(dlg, "SSH 文件" + verb + "失败", err);
-                try { await window.backend.Post("api/ssh/transfer/release", J.Make("id", tid)); } catch { }
+                bool resumable = info != null && (J.Bool(info, "resumable") || J.Bool(J.Map(info, "progress"), "resumable"));
+                string tip = resumable ? "（可右键终端选择「续传上次传输」继续）" : "";
+                if (finalState == "running") { SetStatus(verb + "超时" + tip, Theme.Red); }
+                else if (finalState == "cancelled") { SetStatus("已取消文件" + verb + tip, Theme.Amber); }
+                else
+                {
+                    string err = info == null ? "" : J.Str(info, "error", J.Str(info, "message", verb + "失败"));
+                    SetStatus(verb + "失败：" + err + tip, Theme.Red);
+                    if (!closed && dlg != null && !dlg.IsDisposed) window.ShowNotice(dlg, "SSH 文件" + verb + "失败", err + (resumable ? "\n\n已完成的部分会保留：右键终端选择「续传上次传输」可从断点继续。" : ""));
+                }
+                if (resumable) lastResumableTid = tid;
+                else
+                {
+                    if (tid == lastResumableTid) lastResumableTid = "";
+                    try { await window.backend.Post("api/ssh/transfer/release", J.Make("id", tid)); } catch { }
+                }
                 return null;
+            }
+
+            // v3.0.58 增补：续传上次中断的上传 / 下载任务（上传跳过已完成文件，下载在新临时目录重新拉取）
+            internal async Task<Dictionary<string, object>> ResumeLastTransferAsync()
+            {
+                string tid = lastResumableTid;
+                if (tid.Length == 0) { SetStatus("没有可续传的文件传输任务", Theme.Amber); return null; }
+                Dictionary<string, object> r;
+                try { r = await window.backend.Post("api/ssh/transfer/resume", J.Make("id", tid)); }
+                catch (Exception ex)
+                {
+                    SetStatus("续传失败：" + ex.Message, Theme.Red);
+                    if (dlg != null && !dlg.IsDisposed) window.ShowNotice(dlg, "续传文件失败", ex.Message);
+                    return null;
+                }
+                lastResumableTid = "";
+                try { await window.backend.Post("api/ssh/transfer/release", J.Make("id", tid)); } catch { }
+                Dictionary<string, object> started = J.Map(r, "transfer");
+                string direction = J.Str(started, "direction", "upload");
+                SetStatus("正在续传上次中断的" + (direction == "upload" ? "上传" : "下载") + "…", Theme.Muted);
+                Dictionary<string, object> info = await WaitTransferAsync(r, direction);
+                if (info == null) return null;
+                if (direction == "upload")
+                {
+                    string msg = J.Str(info, "message", "文件已上传");
+                    SetStatus(msg, Theme.Green); window.SetStatus(msg);
+                    try { await window.backend.Post("api/ssh/transfer/release", J.Make("id", J.Str(info, "id"))); } catch { }
+                    return info;
+                }
+                string saved = await SaveDownloadedAsync(info);
+                return saved.Length > 0 ? info : null;
             }
 
             internal async Task OpenSettingsDialog()
