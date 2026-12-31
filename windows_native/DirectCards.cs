@@ -15,6 +15,7 @@ namespace WindowsAIAssistant.Native
         internal sealed class Palette
         {
             internal string Name = "default";
+            internal TokenPalette Tokens;
             internal Color Background, White, Side, Ink, Muted, Green, Border, Selected, Amber, Red, Hover, CodeBg;
             internal Color Disabled, DisabledText, HoverBorder, Focus, PrimaryHover, PrimaryDown, TileBorder, Subtle;
         }
@@ -41,6 +42,46 @@ namespace WindowsAIAssistant.Native
         internal static Color PrimaryDown { get { return current.PrimaryDown; } }
         internal static Color TileBorder { get { return current.TileBorder; } }
         internal static Color Subtle { get { return current.Subtle; } }
+        // v3.0.58 设计规范增补：统一 Design Tokens 语义属性（与 Web CSS --color-* / Tk ui_* 一一对应）
+        internal static Color SurfaceCanvas { get { return current.Tokens.Canvas; } }
+        internal static Color SurfaceSunken { get { return current.Tokens.Sunken; } }
+        internal static Color Surface1 { get { return current.Tokens.Surface1; } }
+        internal static Color Surface2 { get { return current.Tokens.Surface2; } }
+        internal static Color Surface3 { get { return current.Tokens.Surface3; } }
+        internal static Color BorderSubtle { get { return current.Tokens.BorderSubtle; } }
+        internal static Color BorderDefault { get { return current.Tokens.BorderDefault; } }
+        internal static Color BorderStrong { get { return current.Tokens.BorderStrong; } }
+        internal static Color TextPrimary { get { return current.Tokens.TextPrimary; } }
+        internal static Color TextSecondary { get { return current.Tokens.TextSecondary; } }
+        internal static Color TextMuted { get { return current.Tokens.TextMuted; } }
+        internal static Color TextFaint { get { return current.Tokens.TextFaint; } }
+        internal static Color OnPrimary { get { return current.Tokens.TextOnPrimary; } }
+        internal static Color TextLink { get { return current.Tokens.TextLink; } }
+        internal static Color Brand { get { return current.Tokens.BrandPrimary; } }
+        internal static Color BrandHover { get { return current.Tokens.BrandHover; } }
+        internal static Color BrandActive { get { return current.Tokens.BrandActive; } }
+        internal static Color BrandSubtle { get { return current.Tokens.BrandSubtle; } }
+        internal static Color Danger { get { return current.Tokens.Danger; } }
+        internal static Color DangerBg { get { return current.Tokens.DangerBg; } }
+        internal static Color DangerText { get { return current.Tokens.DangerText; } }
+        internal static Color DangerBorder { get { return current.Tokens.DangerBorder; } }
+        internal static Color Success { get { return current.Tokens.Success; } }
+        internal static Color SuccessBg { get { return current.Tokens.SuccessBg; } }
+        internal static Color SuccessText { get { return current.Tokens.SuccessText; } }
+        internal static Color SuccessBorder { get { return current.Tokens.SuccessBorder; } }
+        internal static Color Warning { get { return current.Tokens.Warning; } }
+        internal static Color WarningBg { get { return current.Tokens.WarningBg; } }
+        internal static Color WarningText { get { return current.Tokens.WarningText; } }
+        internal static Color WarningBorder { get { return current.Tokens.WarningBorder; } }
+        internal static Color Info { get { return current.Tokens.Info; } }
+        internal static Color InfoBg { get { return current.Tokens.InfoBg; } }
+        internal static Color InfoText { get { return current.Tokens.InfoText; } }
+        internal static Color InfoBorder { get { return current.Tokens.InfoBorder; } }
+        internal static Color NeutralBg { get { return current.Tokens.NeutralBg; } }
+        internal static Color NeutralText { get { return current.Tokens.NeutralText; } }
+        internal static Color Placeholder { get { return current.Tokens.Placeholder; } }
+        internal static Color Overlay { get { return current.Tokens.Overlay; } }
+        internal static Color FocusRing { get { return current.Tokens.FocusRing; } }
 
         internal static Color Mix(Color a, Color b, float t)
         {
@@ -77,7 +118,7 @@ namespace WindowsAIAssistant.Native
         private static Palette Build(string name)
         {
             string n = Normalize(name);
-            Palette p = new Palette { Name = n };
+            Palette p = new Palette { Name = n, Tokens = DesignTokens.ForTheme(n) };
             if (n == "night")
             {
                 p.Background = Color.FromArgb(15, 20, 25); p.White = Color.FromArgb(22, 29, 36); p.Side = Color.FromArgb(18, 25, 32);
@@ -134,6 +175,12 @@ namespace WindowsAIAssistant.Native
                 p.PrimaryHover = Color.FromArgb(10, 139, 72); p.PrimaryDown = Color.FromArgb(5, 96, 50);
                 p.TileBorder = Color.FromArgb(203, 229, 214); p.Subtle = Color.FromArgb(250, 252, 250);
             }
+            // v3.0.58 设计规范增补：兼容字段同步到统一 token（Background / Ink 保留历史值以兼容 RTF 颜色映射与回归探针）
+            p.Muted = p.Tokens.TextMuted; p.Green = n == "ink" ? p.Tokens.SuccessText : p.Tokens.BrandPrimary; p.Border = p.Tokens.BorderDefault;
+            p.Selected = p.Tokens.Selected; p.Amber = p.Tokens.Warning; p.Red = p.Tokens.Danger; p.Hover = p.Tokens.Hover;
+            p.Disabled = p.Tokens.DisabledBg; p.DisabledText = p.Tokens.DisabledText; p.HoverBorder = p.Tokens.BorderStrong;
+            p.Focus = p.Tokens.Focus; p.PrimaryHover = p.Tokens.BrandHover; p.PrimaryDown = p.Tokens.BrandActive;
+            p.TileBorder = p.Tokens.BorderSubtle; p.Subtle = p.Tokens.Surface2;
             return p;
         }
 
@@ -174,6 +221,22 @@ namespace WindowsAIAssistant.Native
                 AddMap(map, def.HoverBorder, newP.HoverBorder); AddMap(map, def.Focus, newP.Focus);
                 AddMap(map, def.PrimaryHover, newP.PrimaryHover); AddMap(map, def.PrimaryDown, newP.PrimaryDown);
                 AddMap(map, def.TileBorder, newP.TileBorder); AddMap(map, def.Subtle, newP.Subtle);
+                // v3.0.58 设计规范增补：统一 token 颜色也纳入主题切换映射（含状态色 / 表面层级 / 焦点 / 禁用 / 覆盖层）
+                TokenPalette ot = oldP.Tokens, nt = newP.Tokens;
+                AddMap(map, ot.Canvas, nt.Canvas); AddMap(map, ot.Sunken, nt.Sunken); AddMap(map, ot.Surface1, nt.Surface1);
+                AddMap(map, ot.Surface2, nt.Surface2); AddMap(map, ot.Surface3, nt.Surface3); AddMap(map, ot.Hover, nt.Hover);
+                AddMap(map, ot.Selected, nt.Selected); AddMap(map, ot.BorderSubtle, nt.BorderSubtle); AddMap(map, ot.BorderDefault, nt.BorderDefault);
+                AddMap(map, ot.BorderStrong, nt.BorderStrong); AddMap(map, ot.TextPrimary, nt.TextPrimary); AddMap(map, ot.TextSecondary, nt.TextSecondary);
+                AddMap(map, ot.TextMuted, nt.TextMuted); AddMap(map, ot.TextFaint, nt.TextFaint); AddMap(map, ot.TextLink, nt.TextLink);
+                AddMap(map, ot.BrandPrimary, nt.BrandPrimary); AddMap(map, ot.BrandHover, nt.BrandHover); AddMap(map, ot.BrandActive, nt.BrandActive);
+                AddMap(map, ot.BrandSubtle, nt.BrandSubtle); AddMap(map, ot.Success, nt.Success); AddMap(map, ot.SuccessBg, nt.SuccessBg);
+                AddMap(map, ot.SuccessText, nt.SuccessText); AddMap(map, ot.SuccessBorder, nt.SuccessBorder);
+                AddMap(map, ot.Warning, nt.Warning); AddMap(map, ot.WarningBg, nt.WarningBg); AddMap(map, ot.WarningText, nt.WarningText); AddMap(map, ot.WarningBorder, nt.WarningBorder);
+                AddMap(map, ot.Danger, nt.Danger); AddMap(map, ot.DangerBg, nt.DangerBg); AddMap(map, ot.DangerText, nt.DangerText); AddMap(map, ot.DangerBorder, nt.DangerBorder);
+                AddMap(map, ot.Info, nt.Info); AddMap(map, ot.InfoBg, nt.InfoBg); AddMap(map, ot.InfoText, nt.InfoText); AddMap(map, ot.InfoBorder, nt.InfoBorder);
+                AddMap(map, ot.NeutralBg, nt.NeutralBg); AddMap(map, ot.NeutralText, nt.NeutralText); AddMap(map, ot.NeutralBorder, nt.NeutralBorder);
+                AddMap(map, ot.Focus, nt.Focus); AddMap(map, ot.DisabledBg, nt.DisabledBg); AddMap(map, ot.DisabledText, nt.DisabledText);
+                AddMap(map, Color.FromArgb(205, 217, 211), nt.BorderStrong); AddMap(map, Color.FromArgb(150, 172, 160), nt.Focus);
                 AddMap(map, Color.FromArgb(241, 248, 243), newP.Selected); AddMap(map, Color.FromArgb(214, 232, 221), newP.Border);
                 AddMap(map, Color.FromArgb(240, 247, 242), newP.Selected); AddMap(map, Color.FromArgb(213, 231, 220), newP.Border);
                 AddMap(map, Color.FromArgb(31, 45, 39), newP.Ink); AddMap(map, Color.FromArgb(190, 205, 198), newP.Border);
@@ -302,14 +365,14 @@ namespace WindowsAIAssistant.Native
         public override Color MenuItemSelected { get { return Theme.Selected; } }
         public override Color MenuItemSelectedGradientBegin { get { return Theme.Selected; } }
         public override Color MenuItemSelectedGradientEnd { get { return Theme.Selected; } }
-        public override Color MenuItemBorder { get { return Theme.Border; } }
-        public override Color MenuBorder { get { return Theme.Border; } }
-        public override Color ToolStripDropDownBackground { get { return Theme.White; } }
-        public override Color ImageMarginGradientBegin { get { return Theme.White; } }
-        public override Color ImageMarginGradientMiddle { get { return Theme.White; } }
-        public override Color ImageMarginGradientEnd { get { return Theme.White; } }
-        public override Color SeparatorDark { get { return Theme.Border; } }
-        public override Color SeparatorLight { get { return Theme.Border; } }
+        public override Color MenuItemBorder { get { return Theme.BorderSubtle; } }
+        public override Color MenuBorder { get { return Theme.BorderSubtle; } }
+        public override Color ToolStripDropDownBackground { get { return Theme.Surface1; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.Surface1; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.Surface1; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.Surface1; } }
+        public override Color SeparatorDark { get { return Theme.BorderSubtle; } }
+        public override Color SeparatorLight { get { return Theme.BorderSubtle; } }
     }
 
     internal sealed class ThemeMenuRenderer : ToolStripProfessionalRenderer
@@ -317,11 +380,11 @@ namespace WindowsAIAssistant.Native
         internal ThemeMenuRenderer() : base(new ThemeColorTable()) { RoundedEdges = false; }
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
-            using (var b = new SolidBrush(Theme.White)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+            using (var b = new SolidBrush(Theme.Surface1)) e.Graphics.FillRectangle(b, e.AffectedBounds);
         }
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
-            using (var p = new Pen(Theme.Border)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+            using (var p = new Pen(Theme.BorderSubtle)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
         }
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
@@ -603,10 +666,17 @@ namespace WindowsAIAssistant.Native
                 }
                 float left = r.X + (MultiSelect ? 30 * scale : 9 * scale);
                 float right = r.Right - 9 * scale;
-                float badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width * .48f, (c.Badge.Length * 12 + 14) * scale);
-                d.Text(c.Title, new RectangleF(left, r.Y + 7 * scale, Math.Max(10, right - left - badgeWidth), 20 * scale), 13 * scale, true, Theme.Ink);
-                d.Text(c.Badge, new RectangleF(r.Right - badgeWidth - 3 * scale, r.Y + 8 * scale, badgeWidth, 18 * scale), 11 * scale, false, c.BadgeColor);
-                d.Text(c.Subtitle, new RectangleF(left, r.Y + 28 * scale, Math.Max(10, right - left), 18 * scale), 11.5f * scale, false, Theme.Muted);
+                float badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width * .48f, (c.Badge.Length * 12 + 26) * scale);
+                d.Text(c.Title, new RectangleF(left, r.Y + 7 * scale, Math.Max(10, right - left - badgeWidth), 20 * scale), 13 * scale, true, Theme.TextPrimary);
+                if (!String.IsNullOrEmpty(c.Badge))
+                {
+                    // v3.0.58：状态徽标统一为令牌化胶囊（浅底 + 圆点 + 文字双编码，不只靠颜色）
+                    RectangleF br = new RectangleF(r.Right - badgeWidth - 3 * scale, r.Y + 8 * scale, badgeWidth, 19 * scale);
+                    d.Card(br, 9.5f * scale, Theme.Mix(c.BadgeColor, Theme.Surface1, .88f), Theme.Mix(c.BadgeColor, Theme.Surface1, .58f));
+                    d.Card(new RectangleF(br.X + 7 * scale, br.Y + 7.5f * scale, 4.5f * scale, 4.5f * scale), 2.25f * scale, c.BadgeColor, c.BadgeColor);
+                    d.Text(c.Badge, new RectangleF(br.X + 14 * scale, br.Y, Math.Max(4, br.Width - 17 * scale), br.Height), 10.5f * scale, false, c.BadgeColor);
+                }
+                d.Text(c.Subtitle, new RectangleF(left, r.Y + 28 * scale, Math.Max(10, right - left), 18 * scale), 11.5f * scale, false, Theme.TextMuted);
                 if (!Compact) d.Text(c.Detail, new RectangleF(left, r.Y + 45 * scale, Math.Max(10, right - left), 18 * scale), 11 * scale, false, Theme.Muted);
             }
         }
@@ -627,13 +697,19 @@ namespace WindowsAIAssistant.Native
                     Shapes.Card(g, box, 4.5f * scale, inMulti ? Theme.Green : Theme.White, inMulti ? Theme.Green : Color.FromArgb(190, 205, 198));
                     if (inMulti) TextRenderer.DrawText(g, "✓", Theme.Small, box, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                 }
-                int badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width / 2, (c.Badge.Length * 12 + 14));
+                int badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width / 2, (c.Badge.Length * 12 + 26));
                 int textX = r.X + (int)Math.Round(offset * scale);
                 int lineWidth = Math.Max(1, r.Right - textX - 8);
-                TextRenderer.DrawText(g, c.Title, Theme.Bold, new Rectangle(textX, r.Y + 6, Math.Max(1, lineWidth - badgeWidth), 20), Theme.Ink, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(g, c.Badge ?? "", Theme.Small, new Rectangle(r.Right - badgeWidth, r.Y + 6, badgeWidth, 20), c.BadgeColor, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(g, c.Subtitle ?? "", Theme.Small, new Rectangle(textX, r.Y + 27, lineWidth, 18), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                if (!Compact) TextRenderer.DrawText(g, c.Detail ?? "", Theme.Small, new Rectangle(textX, r.Y + 44, lineWidth, 18), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, c.Title, Theme.Bold, new Rectangle(textX, r.Y + 6, Math.Max(1, lineWidth - badgeWidth), 20), Theme.TextPrimary, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                if (!String.IsNullOrEmpty(c.Badge))
+                {
+                    Rectangle pill = new Rectangle(r.Right - badgeWidth - 3, r.Y + 7, badgeWidth, 20);
+                    Shapes.Card(g, pill, 10f * scale, Theme.Mix(c.BadgeColor, Theme.Surface1, .88f), Theme.Mix(c.BadgeColor, Theme.Surface1, .58f));
+                    using (var dot = new SolidBrush(c.BadgeColor)) g.FillEllipse(dot, pill.X + 7, pill.Y + 7.5f, 4.5f, 4.5f);
+                    TextRenderer.DrawText(g, c.Badge, Theme.Small, new Rectangle(pill.X + 14, pill.Y, Math.Max(4, pill.Width - 17), pill.Height), c.BadgeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                }
+                TextRenderer.DrawText(g, c.Subtitle ?? "", Theme.Small, new Rectangle(textX, r.Y + 27, lineWidth, 18), Theme.TextMuted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                if (!Compact) TextRenderer.DrawText(g, c.Detail ?? "", Theme.Small, new Rectangle(textX, r.Y + 44, lineWidth, 18), Theme.TextMuted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
         }
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); scroll.Value = Math.Max(0, Math.Min(ScrollMax(), scroll.Value - Math.Sign(e.Delta) * rowHeight * 2)); }

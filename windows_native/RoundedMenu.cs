@@ -320,6 +320,7 @@ namespace WindowsAIAssistant.Native
             catch (ObjectDisposedException) { return; }
             catch (InvalidOperationException) { return; }
             try { Activate(); BringToFront(); Focus(); } catch { }
+            Motion.FadeIn(this);
             Invalidate();
         }
 

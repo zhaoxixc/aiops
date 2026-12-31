@@ -6,6 +6,45 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
+from app import design_tokens as _dt
+
+# 统一 Design Tokens（app/design_tokens.json）：三端共享语义命名。
+# Tk 调色板用 ui_ 前缀追加语义 key（如 ui_surface_1 / ui_text_primary / ui_focus），
+# 旧键保持原值以兼容历史锚点与主题色映射。
+def _ui_token_keys(theme_name: str) -> dict:
+    pal = {}
+    for key, value in _dt.theme_colors(theme_name).items():
+        pal["ui_" + str(key).replace("-", "_")] = value
+    return pal
+
+
+UI_RADIUS = _dt.RADIUS
+UI_SPACING = _dt.SPACING
+UI_FONT_SIZE = _dt.FONT_SIZE
+UI_LINE_HEIGHT = _dt.LINE_HEIGHT
+UI_MEASURE = _dt.MEASURE
+UI_MOTION = _dt.MOTION
+UI_ICON = _dt.ICON
+UI_FOCUS = _dt.FOCUS
+
+
+def ui_token(name: str, palette: dict | None = None) -> str:
+    pal = palette if palette is not None else C
+    return str(pal.get("ui_" + str(name).replace("-", "_"), ""))
+
+
+def motion_ms(kind: str = "base") -> int:
+    return _dt.motion_ms(kind)
+
+
+def motion_enabled() -> bool:
+    return not _dt.prefers_reduced_motion()
+
+
+def motion_delay(kind: str = "base") -> int:
+    return 0 if _dt.prefers_reduced_motion() else _dt.motion_ms(kind)
+
+
 # 与原生管理端（windows_native/DirectCards.cs Theme）保持一致的一组语义色：
 # 浅灰绿底、墨绿主色、暖白卡片、低饱和描边、深红危险色。
 C = {
@@ -126,6 +165,11 @@ THEMES = {
         inline_code_bg="#f0f0f0", out_bg="#f0f0f0", note_bg="#f2f2f2", table_bg="#f4f4f4", table_head_bg="#ececec",
     ),
 }
+# 合并统一 Design Tokens 的 ui_* 语义色（不覆盖旧键；切主题时随 C 原地更新）
+for _theme_name in list(THEMES.keys()):
+    THEMES[_theme_name].update(_ui_token_keys(_theme_name))
+DEFAULT_PALETTE.update(THEMES["default"])
+C.update(THEMES["default"])
 _current_theme = "default"
 
 
@@ -203,6 +247,33 @@ def _theme_color_map(old_name: str, new_name: str) -> dict:
             return "#%02x%02x%02x" % (y, y, y)
         for k in list(cmap.keys()):
             cmap[k] = _gray(cmap[k])
+    def _is_gray(hexv: str) -> bool:
+        h = str(hexv or "").lstrip("#")
+        if len(h) == 3:
+            h = "".join(ch * 2 for ch in h)
+        if len(h) != 6:
+            return True
+        try:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        except ValueError:
+            return True
+        return max(r, g, b) - min(r, g, b) < 10
+
+    # v3.0.58 设计规范增补：ui_* 语义 token 精确映射。
+    # 旧控件颜色（legacy 调色板 / extras 硬编码）与 ui_* 同色冲突时保留旧映射，避免旧主题切换回归；
+    # 旧色未被占用时补充 ui_* 映射；切到墨水主题时 ui_* 的彩色语义 token（信息蓝 / 克制红 / 焦点蓝等）
+    # 优先于旧灰度收敛映射，避免墨水主题丢失彩色层级。
+    for key, val in old_pal.items():
+        if not str(key).startswith("ui_"):
+            continue
+        nv = new_pal.get(key, val)
+        ov = str(val).lower()
+        if ov == str(nv).lower():
+            continue
+        if new_name == "ink" and not _is_gray(str(nv)):
+            cmap[ov] = nv
+        elif ov not in cmap:
+            cmap[ov] = nv
     return cmap
 
 
@@ -361,6 +432,48 @@ def _known_toplevels(root: tk.Misc) -> list:
     return out
 
 
+def _apply_option_defaults(root: tk.Misc) -> None:
+    """统一新控件默认焦点环 / 占位色 / 等宽字体（旧控件由 _recolor_widget 保持兼容）。"""
+    try:
+        opts = {
+            "*Entry.highlightColor": C.get("ui_focus", C["dark"]),
+            "*Entry.highlightBackground": C.get("ui_border_default", C["border"]),
+            "*Text.highlightColor": C.get("ui_focus", C["dark"]),
+            "*Text.highlightBackground": C.get("ui_border_default", C["border"]),
+            "*Listbox.highlightColor": C.get("ui_focus", C["dark"]),
+            "*Listbox.selectBackground": C.get("ui_selected", C["selected"]),
+            "*Listbox.selectForeground": C.get("ui_text_primary", C["text"]),
+            "*Menu.selectColor": C.get("ui_brand_primary", C["green"]),
+        }
+        for pattern, value in opts.items():
+            root.option_add(pattern, value)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def configure_ttk_styles(root: tk.Misc) -> None:
+    """按统一 token 配置 ttk 树 / 滚动条样式（在 apply_theme 中调用，也可单独用于测试）。"""
+    try:
+        style = ttk.Style(root)
+        surface1 = C.get("ui_surface_1", C["panel"])
+        surface2 = C.get("ui_surface_2", C["panel"])
+        ink = C.get("ui_text_primary", C["text"])
+        muted = C.get("ui_text_muted", C["muted"])
+        selected = C.get("ui_selected", C["selected"])
+        border = C.get("ui_border_default", C["border"])
+        strong = C.get("ui_border_strong", C["border_strong"])
+        for name in ("NotesTree.Treeview", "SshTree.Treeview", "SshHosts.Treeview", "Treeview"):
+            style.configure(name, background=surface1, fieldbackground=surface1, foreground=ink, bordercolor=border,
+                            lightcolor=surface1, darkcolor=surface1, rowheight=28)
+            style.map(name, background=[("selected", selected)], foreground=[("selected", ink)])
+        for name in ("TScrollbar", "Vertical.TScrollbar", "Thin.Vertical.TScrollbar"):
+            style.configure(name, background=strong, troughcolor=surface2, bordercolor=surface2, lightcolor=strong,
+                            darkcolor=strong, arrowcolor=muted, gripcount=0, arrowsize=10, width=10)
+            style.map(name, background=[("active", C.get("ui_focus", muted)), ("pressed", C.get("ui_focus", muted))])
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def apply_theme(root: tk.Misc, name: str) -> str:
     """切换主题：原地更新 C，并把 root 下当前所有控件（含 Toplevel 弹窗/菜单）重新着色。"""
     new_name = normalize_theme(name)
@@ -372,17 +485,8 @@ def apply_theme(root: tk.Misc, name: str) -> str:
     for top in out_extra_toplevels():
         _recolor_widget(top, cmap)
     # ttk 样式（Treeview / Scrollbar）按新配色重新设置
-    try:
-        style = ttk.Style(root)
-        style.configure("NotesTree.Treeview", background=C["panel"], fieldbackground=C["panel"], foreground=C["text"])
-        style.map("NotesTree.Treeview", background=[("selected", C["selected"])], foreground=[("selected", C["text"])])
-        style.configure("SshTree.Treeview", background=C["panel"], fieldbackground=C["panel"], foreground=C["text"])
-        style.map("SshTree.Treeview", background=[("selected", C["selected"])], foreground=[("selected", C["text"])])
-        style.configure("Treeview", background=C["panel"], fieldbackground=C["panel"], foreground=C["text"])
-        style.configure("TScrollbar", background=C["panel"], troughcolor=C["panel"], bordercolor=C["panel"], arrowcolor=C["muted"])
-        style.configure("SshHosts.Treeview", background=C["panel"], fieldbackground=C["panel"], foreground=C["text"])
-    except Exception:  # noqa: BLE001
-        pass
+    configure_ttk_styles(root)
+    _apply_option_defaults(root)
     try:
         root.configure(bg=C["bg"])
     except Exception:  # noqa: BLE001
@@ -721,6 +825,7 @@ class RoundedCardWindow(tk.Toplevel):
         except Exception:  # noqa: BLE001
             pass
         self._bring_above()
+        fade_in_window(self, motion_delay("base"))
         try:
             self.focus_force()
         except Exception:  # noqa: BLE001
@@ -738,6 +843,7 @@ class RoundedCardWindow(tk.Toplevel):
             pass
         show_window(self)
         self._bring_above()
+        fade_in_window(self, motion_delay("fast"))
 
 
 def round_rect(cnv: tk.Canvas, x1: float, y1: float, x2: float, y2: float, r: float, **kw):
@@ -763,6 +869,135 @@ def draw_brand_logo(cnv: tk.Canvas, x: float, y: float, size: float):
                     font=(FAM, max(7, int(round(s * 0.39))), "bold"))
 
 
+# 统一线性图标：保留旧按钮 _text 中的 emoji 字符串作兼容锚点，绘制时替换为与 Web 1.75px 线宽一致的矢量图标。
+_GLYPH_ICONS = {
+    "🎨": "palette", "🛡": "shield", "⚙": "gear", "📝": "note", "🧰": "tools", "⏻": "power",
+    "🧹": "clear", "📎": "attach", "📄": "file", "📘": "file", "📕": "file", "📗": "file",
+    "📙": "file", "🖼": "image", "📁": "folder", "🔌": "plug", "📈": "chart", "💾": "disk",
+    "📶": "wifi", "🖨": "printer", "🐞": "bug", "🩺": "health", "📋": "list", "🔍": "search",
+    "✏": "edit", "🗑": "trash", "💻": "terminal",
+}
+
+
+def _split_glyph_icon(text: str):
+    s = str(text or "")
+    for ch, kind in _GLYPH_ICONS.items():
+        if s.startswith(ch):
+            rest = s[len(ch):].lstrip()
+            return ch, rest, kind
+    return "", s, ""
+
+
+def draw_line_icon(cnv: tk.Canvas, kind: str, cx: float, cy: float, color: str, size: float = 12.0,
+                   width: float = 1.6) -> None:
+    """在 Canvas 上绘制统一线性图标（圆头圆角，默认 1.6~1.75px 线宽）。"""
+    if not kind:
+        return
+    r = float(size) / 2.0
+    ln = lambda *pts: cnv.create_line(*pts, fill=color, width=width, capstyle="round", joinstyle="round")
+    rect = lambda l, t, rr, b, rad=2.0: round_rect(cnv, l, t, rr, b, rad, fill="", outline=color, width=width)
+    if kind == "palette":
+        cnv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=width)
+        for dx, dy in ((-0.36, -0.10), (0.0, -0.42), (0.38, 0.02)):
+            cnv.create_oval(cx + dx * size - 1.1, cy + dy * size - 1.1, cx + dx * size + 1.1,
+                            cy + dy * size + 1.1, fill=color, outline=color)
+        ln(cx + 0.12 * size, cy + 0.02 * size, cx + 0.12 * size, cy + 0.34 * size)
+    elif kind == "shield":
+        cnv.create_polygon(cx, cy - r, cx + r * 0.82, cy - r * 0.55, cx + r * 0.74, cy + r * 0.16,
+                           cx, cy + r, cx - r * 0.74, cy + r * 0.16, cx - r * 0.82, cy - r * 0.55,
+                           fill="", outline=color, width=width, joinstyle="round")
+        ln(cx - r * 0.32, cy + 0.02 * size, cx - r * 0.06, cy + r * 0.28, cx + r * 0.38, cy - r * 0.24)
+    elif kind == "gear":
+        for yy, kx in ((-0.44, -0.18), (0.0, 0.26), (0.44, -0.05)):
+            ln(cx - r, cy + yy * size, cx + r, cy + yy * size)
+            kn = cx + kx * size
+            cnv.create_oval(kn - 1.9, cy + yy * size - 1.9, kn + 1.9, cy + yy * size + 1.9,
+                            fill=C.get("panel", "#ffffff"), outline=color, width=width)
+    elif kind in ("note", "file", "list"):
+        rect(cx - r * 0.72, cy - r, cx + r * 0.72, cy + r, 2.0)
+        for yy, x2 in ((-0.30, 0.32), (0.02, 0.32), (0.34, 0.14)):
+            ln(cx - r * 0.34, cy + yy * size, cx + x2 * size, cy + yy * size)
+    elif kind == "tools":
+        rect(cx - r, cy - r * 0.42, cx + r, cy + r * 0.84, 2.0)
+        ln(cx - r * 0.42, cy - r * 0.42, cx - r * 0.42, cy - r * 0.78, cx + r * 0.42, cy - r * 0.78,
+           cx + r * 0.42, cy - r * 0.42)
+        ln(cx, cy + 0.06 * size, cx, cy + 0.36 * size)
+    elif kind == "power":
+        cnv.create_arc(cx - r, cy - r, cx + r, cy + r, start=120, extent=300, style="arc", outline=color, width=width)
+        ln(cx, cy - r, cx, cy - r * 0.08)
+    elif kind == "clear":
+        for yy, x2 in ((-0.46, 0.22), (-0.12, 0.08), (0.22, 0.0)):
+            ln(cx - r, cy + yy * size, cx + r * 0.6, cy + yy * size)
+        ln(cx + r * 0.28, cy + 0.28 * size, cx + r, cy + r)
+        ln(cx + r, cy + 0.28 * size, cx + r * 0.28, cy + r)
+    elif kind == "attach":
+        cnv.create_arc(cx - r * 0.66, cy - r, cx + r * 0.42, cy + r * 0.5, start=35, extent=250,
+                       style="arc", outline=color, width=width)
+        ln(cx - r * 0.24, cy - r * 0.42, cx - r * 0.24, cy + r * 0.22)
+        ln(cx - r * 0.24, cy - r * 0.42, cx + r * 0.14, cy - r * 0.42)
+    elif kind == "image":
+        rect(cx - r, cy - r * 0.8, cx + r, cy + r * 0.8, 2.0)
+        cnv.create_oval(cx - r * 0.58, cy - r * 0.48, cx - r * 0.24, cy - r * 0.14, outline=color, width=width)
+        ln(cx - r * 0.7, cy + r * 0.46, cx - r * 0.1, cy - r * 0.08, cx + r * 0.22, cy + r * 0.22,
+           cx + r * 0.48, cy + r * 0.02, cx + r * 0.82, cy + r * 0.42)
+    elif kind == "folder":
+        cnv.create_polygon(cx - r, cy + r * 0.78, cx - r, cy - r * 0.52, cx - r * 0.24, cy - r * 0.52,
+                           cx + r * 0.02, cy - r * 0.26, cx + r, cy - r * 0.26, cx + r, cy + r * 0.78,
+                           fill="", outline=color, width=width, joinstyle="round")
+    elif kind == "plug":
+        ln(cx - r * 0.32, cy - r, cx - r * 0.32, cy - r * 0.36)
+        ln(cx + r * 0.32, cy - r, cx + r * 0.32, cy - r * 0.36)
+        rect(cx - r * 0.64, cy - r * 0.36, cx + r * 0.64, cy + r * 0.28, 2.0)
+        ln(cx, cy + r * 0.28, cx, cy + r)
+    elif kind == "chart":
+        ln(cx - r, cy + r * 0.78, cx - r, cy - r * 0.78)
+        ln(cx - r, cy + r * 0.78, cx + r, cy + r * 0.78)
+        ln(cx - r * 0.62, cy + r * 0.34, cx - r * 0.12, cy - r * 0.18, cx + r * 0.26, cy + r * 0.12,
+           cx + r * 0.86, cy - r * 0.62)
+    elif kind == "disk":
+        rect(cx - r, cy - r * 0.24, cx + r, cy + r * 0.82, 2.0)
+        ln(cx + r * 0.42, cy + r * 0.34, cx + r * 0.42, cy + r * 0.52)
+        ln(cx - r, cy - r * 0.24, cx - r * 0.44, cy - r * 0.78, cx + r, cy - r * 0.78, cx + r, cy - r * 0.24)
+    elif kind == "wifi":
+        for rr, start, ext in ((r, 220, 100), (r * 0.64, 220, 100), (r * 0.3, 220, 100)):
+            cnv.create_arc(cx - rr, cy + r * 0.15 - rr, cx + rr, cy + r * 0.15 + rr, start=start, extent=ext,
+                           style="arc", outline=color, width=width)
+        cnv.create_oval(cx - 1.4, cy + r * 0.42, cx + 1.4, cy + r * 0.42 + 2.8, fill=color, outline=color)
+    elif kind == "printer":
+        rect(cx - r * 0.68, cy - r, cx + r * 0.68, cy - r * 0.34, 1.8)
+        rect(cx - r, cy - r * 0.28, cx + r, cy + r * 0.48, 2.0)
+        rect(cx - r * 0.62, cy + r * 0.16, cx + r * 0.62, cy + r, 1.8)
+    elif kind == "bug":
+        cnv.create_oval(cx - r * 0.58, cy - r * 0.42, cx + r * 0.58, cy + r, outline=color, width=width)
+        for yy in (-0.24, 0.16, 0.56):
+            ln(cx - r * 0.9, cy + yy * size, cx - r * 0.5, cy + yy * size)
+            ln(cx + r * 0.5, cy + yy * size, cx + r * 0.9, cy + yy * size)
+        ln(cx, cy - r * 0.42, cx, cy + r)
+    elif kind == "health":
+        cnv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=width)
+        ln(cx - r * 0.46, cy, cx + r * 0.46, cy)
+        ln(cx, cy - r * 0.46, cx, cy + r * 0.46)
+    elif kind == "search":
+        cnv.create_oval(cx - r, cy - r, cx + r * 0.38, cy + r * 0.38, outline=color, width=width)
+        ln(cx + r * 0.22, cy + r * 0.22, cx + r, cy + r)
+    elif kind == "edit":
+        ln(cx - r * 0.74, cy + r * 0.74, cx + r * 0.5, cy - r * 0.5)
+        ln(cx - r * 0.74, cy + r * 0.74, cx - r * 0.36, cy + r * 0.66)
+        ln(cx + r * 0.34, cy - r * 0.7, cx + r * 0.72, cy - r * 0.32)
+    elif kind == "trash":
+        ln(cx - r * 0.72, cy - r * 0.56, cx + r * 0.72, cy - r * 0.56)
+        ln(cx - r * 0.28, cy - r * 0.56, cx - r * 0.28, cy - r * 0.86, cx + r * 0.28, cy - r * 0.86,
+           cx + r * 0.28, cy - r * 0.56)
+        ln(cx - r * 0.5, cy - r * 0.56, cx - r * 0.36, cy + r * 0.82, cx + r * 0.36, cy + r * 0.82,
+           cx + r * 0.5, cy - r * 0.56)
+    elif kind == "terminal":
+        rect(cx - r, cy - r * 0.78, cx + r, cy + r * 0.78, 2.2)
+        ln(cx - r * 0.56, cy - r * 0.22, cx - r * 0.1, cy + r * 0.1, cx - r * 0.56, cy + r * 0.42)
+    else:
+        ln(cx - r * 0.6, cy, cx + r * 0.6, cy)
+        ln(cx, cy - r * 0.6, cx, cy + r * 0.6)
+
+
 class PillButton(tk.Canvas):
     """圆角扁平按钮（支持主按钮/次按钮/幽灵按钮、悬停、禁用）。"""
 
@@ -771,13 +1006,13 @@ class PillButton(tk.Canvas):
                  radius=None, disabled=False, cursor="hand2", width=None, height=None,
                  disabled_bg=None, disabled_fg=None, chevron=False):
         if bg is None:
-            bg = C["dark"]
+            bg = C.get("ui_brand_primary", C["dark"])
         if fg is None:
-            fg = C.get("on_dark", "#ffffff")
+            fg = C.get("ui_text_on_primary", C.get("on_dark", "#ffffff"))
         if disabled_bg is None:
-            disabled_bg = C["border"]
+            disabled_bg = C.get("ui_disabled_bg", C["border"])
         if disabled_fg is None:
-            disabled_fg = C["faint"]
+            disabled_fg = C.get("ui_disabled_text", C["faint"])
         super().__init__(parent, bg=widget_bg(parent), highlightthickness=0, bd=0, takefocus=1)
         self._command = command
         self._chevron = bool(chevron)
@@ -835,15 +1070,35 @@ class PillButton(tk.Canvas):
         if fill:
             round_rect(self, 1, 1, w - 1, h - 1, r, fill=fill, outline=outline or fill,
                        width=1 if outline else 0)
+        draw_text = self._text
+        icon_kind = ""
+        if not self._chevron:
+            _ch, _label, icon_kind = _split_glyph_icon(self._text)
+            if icon_kind:
+                draw_text = _label
         if self._chevron:
             self.create_text(w / 2 - 5, h / 2, text=self._text, fill=fg, font=self._font_spec)
             cx, cy = w - 13, h / 2 + 0.5
             self.create_line(cx - 3.2, cy - 2, cx, cy + 1.6, cx + 3.2, cy - 2,
                              fill=fg, width=1.5, capstyle="round", joinstyle="round")
+        elif icon_kind:
+            tw = self._tf.measure(draw_text) if draw_text else 0
+            total = 14.0 + ((6.0 + tw) if draw_text else 0.0)
+            x0 = (w - total) / 2.0
+            draw_line_icon(self, icon_kind, x0 + 7.0, h / 2.0, fg, 12.0, 1.6)
+            if draw_text:
+                self.create_text(x0 + 20.0, h / 2, text=draw_text, anchor="w", fill=fg, font=self._font_spec)
         else:
             self.create_text(w / 2, h / 2, text=self._text, fill=fg, font=self._font_spec)
         if self._focused and not self._disabled:
-            round_rect(self, 2, 2, w - 2, h - 2, max(2, r - 1), fill="", outline=C["dark"], width=2)
+            focus_col = C.get("ui_focus", C["dark"])
+            round_rect(self, 2, 2, w - 2, h - 2, max(2, r - 1), fill="", outline=focus_col, width=2)
+            try:
+                outer = C.get("ui_focus_ring", "")
+                if outer and outer.startswith("#"):
+                    round_rect(self, 1, 1, w - 1, h - 1, r, fill="", outline=outer, width=1)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _set_focus(self, value):
         self._focused = value
@@ -1016,13 +1271,14 @@ class RoundedSelect(tk.Canvas):
         self.delete("all")
         active = self._hover or self._focused or self._popup is not None
         focus = self._focused or self._popup is not None
-        border = C["dark"] if focus else (C["border_strong"] if self._hover else self._border)
-        fill = self._bg if not active else C["panel"]
-        round_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill, outline=border, width=1)
+        focus_col = C.get("ui_focus", C["dark"])
+        border = focus_col if focus else (C.get("ui_border_strong", C["border_strong"]) if self._hover else self._border)
+        fill = self._bg if not active else C.get("ui_surface_1", C["panel"])
+        round_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill, outline=border, width=2 if focus else 1)
         self.create_text(12, h / 2, text=self._display_text(w), anchor="w", fill=self._fg, font=self._font_spec)
         cx, cy = w - 15, h / 2 + 0.5
         self.create_line(cx - 3.4, cy - 2, cx, cy + 1.7, cx + 3.4, cy - 2,
-                         fill=C["muted"] if not focus else C["dark"], width=1.6,
+                         fill=C.get("ui_text_muted", C["muted"]) if not focus else focus_col, width=1.6,
                          capstyle="round", joinstyle="round")
 
     def _set_hover(self, value):
@@ -1071,20 +1327,23 @@ class RoundedSelect(tk.Canvas):
                 selected = idx == self._index
                 hovered = _e is not None and _e.type == "Enter"
                 if selected or hovered:
-                    round_rect(canvas, 1, 1, cw - 1, ch - 1, 9,
-                               fill=C["green_bg"] if selected else C["hover"],
-                               outline=C["green_border"] if selected else C["hover"])
+                    round_rect(canvas, 1, 1, cw - 1, ch - 1, 8,
+                               fill=C.get("ui_selected", C["green_bg"]) if selected else C.get("ui_hover", C["hover"]),
+                               outline=C.get("ui_border_subtle", C["green_border"]) if selected else C.get("ui_hover", C["hover"]))
                 title = self._values[idx]
                 avail = cw - (38 if selected else 20)
                 while len(title) > 1 and self._tf.measure(title) > avail:
                     title = title[:-1]
                 if title != self._values[idx]:
                     title += "…"
+                accent = C.get("ui_brand_primary", C["dark"])
                 canvas.create_text(11, ch / 2, text=title, anchor="w",
-                                   fill=C["dark"] if selected else C["text"],
+                                   fill=accent if selected else C.get("ui_text_primary", C["text"]),
                                    font=(self._font_spec[0], self._font_spec[1], "bold" if selected else "normal"))
                 if selected:
-                    canvas.create_text(cw - 15, ch / 2, text="✓", fill=C["dark"], font=F(9.5, "bold"))
+                    cx, cy = cw - 15, ch / 2
+                    canvas.create_line(cx - 4, cy, cx - 1, cy + 3, cx + 4.5, cy - 3.2, fill=accent, width=1.8,
+                                       capstyle="round", joinstyle="round")
 
             row.bind("<Configure>", draw)
             row.bind("<Enter>", draw)
@@ -1163,11 +1422,11 @@ class TagChip(tk.Canvas):
     """圆角状态标签（如「管理员 / 标准用户」），与管理端卡片上的圆角徽标一致。"""
 
     def __init__(self, parent, text="", *, bg=None, fg=None, border="",
-                 font=None, radius=10, padx=10, pady=4):
+                 font=None, radius=10, padx=10, pady=4, dot=False):
         if bg is None:
-            bg = C["green_bg"]
+            bg = C.get("ui_success_bg", C["green_bg"])
         if fg is None:
-            fg = C["green_text"]
+            fg = C.get("ui_success_text", C["green_text"])
         super().__init__(parent, bg=widget_bg(parent), highlightthickness=0, bd=0, takefocus=0)
         self._bg = bg
         self._fg = fg
@@ -1176,18 +1435,26 @@ class TagChip(tk.Canvas):
         self._radius = float(radius)
         self._padx = int(padx)
         self._pady = int(pady)
+        self._dot = bool(dot)
         self._text = str(text)
         self._draw()
 
     def _draw(self):
         tf = tkfont.Font(root=self, font=self._font_spec)
-        w = max(8, tf.measure(self._text) + self._padx * 2)
+        dot_w = 11 if self._dot else 0
+        w = max(8, tf.measure(self._text) + self._padx * 2 + dot_w)
         h = max(8, tf.metrics("linespace") + self._pady * 2)
         self.configure(width=w, height=h)
         self.delete("all")
         round_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=self._bg,
                    outline=self._border or self._bg, width=1 if self._border else 0)
-        self.create_text(w / 2, h / 2 + 1, text=self._text, fill=self._fg, font=self._font_spec)
+        if self._dot:
+            cx, cy = self._padx + 3, h / 2 + 1
+            self.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, fill=self._fg, outline=self._fg)
+            self.create_text(self._padx + dot_w, h / 2 + 1, text=self._text, anchor="w",
+                             fill=self._fg, font=self._font_spec)
+        else:
+            self.create_text(w / 2, h / 2 + 1, text=self._text, fill=self._fg, font=self._font_spec)
 
     def set_state(self, text=None, *, bg=None, fg=None, border=None):
         if text is not None:
@@ -1211,8 +1478,179 @@ def link_label(parent, text, command, *, fg=None, bg=None, font=None, cursor="ha
     return lbl
 
 
+def fade_in_window(win: tk.Misc, ms: int | None = None) -> None:
+    """弹层 / 提示出现时 150~200ms 缓动淡入；系统开启“减弱动态效果”时立即完全显示。"""
+    if win is None:
+        return
+    try:
+        if _dt.prefers_reduced_motion():
+            try:
+                win.attributes("-alpha", 1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        duration = int(ms if ms is not None else motion_ms("base"))
+        steps = max(1, int(round(duration / 16.0)))
+        try:
+            win.attributes("-alpha", 0.01)
+        except Exception:  # noqa: BLE001
+            return
+        state = {"i": 0}
+
+        def _tick():
+            try:
+                if not win.winfo_exists():
+                    return
+            except Exception:  # noqa: BLE001
+                return
+            state["i"] += 1
+            i = state["i"]
+            alpha = min(1.0, 0.01 + 0.99 * (float(i) / steps))
+            try:
+                win.attributes("-alpha", alpha)
+            except Exception:  # noqa: BLE001
+                return
+            if i < steps:
+                try:
+                    win.after(16, _tick)
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                try:
+                    win.attributes("-alpha", 1.0)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        try:
+            win.after(16, _tick)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ---------------------------------------------------------------- 滚动区域
 _scroll_areas: list[tk.Canvas] = []
+
+
+class ThinScrollBar(tk.Canvas):
+    """统一细条圆角滚动条（浅色列表 / 弹窗通用，颜色读取 ui_* 语义 token）。"""
+
+    def __init__(self, parent, command, *, bg: str | None = None, width: int = 10, **kw):
+        if bg is None:
+            bg = C.get("ui_surface_1", C["panel"])
+        super().__init__(parent, width=width, bg=bg, highlightthickness=0, bd=0, **kw)
+        self.command = command
+        self._first = 0.0
+        self._last = 1.0
+        self._hover = False
+        self._drag = None
+        self._thumb_box = (0.0, 0.0)
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<MouseWheel>", self._on_wheel)
+
+    def set(self, first, last):
+        try:
+            f, l = float(first), float(last)
+        except (TypeError, ValueError):
+            f, l = 0.0, 1.0
+        f = max(0.0, min(1.0, f))
+        l = max(f, min(1.0, l))
+        if abs(f - self._first) < 1e-6 and abs(l - self._last) < 1e-6:
+            return
+        self._first, self._last = f, l
+        self._redraw()
+
+    def _on_enter(self, _event=None):
+        self._hover = True
+        self._redraw()
+
+    def _on_leave(self, _event=None):
+        self._hover = False
+        if self._drag is None:
+            self._redraw()
+
+    def _thumb_geometry(self):
+        h = max(8, int(self.winfo_height() or 40))
+        top, bottom = 3.0, max(11.0, h - 4.0)
+        track_h = max(8.0, bottom - top)
+        span = max(0.0, min(1.0, self._last - self._first))
+        ratio = 1.0 if span >= 0.9999 else max(0.04, min(1.0, span))
+        th = max(28.0, min(track_h, track_h * ratio))
+        denom = max(1e-6, 1.0 - span)
+        y = top + (0.0 if span >= 0.9999 else max(0.0, min(1.0, self._first / denom)) * (track_h - th))
+        return top, bottom, y, y + th
+
+    def _redraw(self):
+        try:
+            self.delete("all")
+        except Exception:  # noqa: BLE001
+            return
+        w = max(4, int(self.winfo_width() or 10))
+        if self._last - self._first >= 0.9999:
+            self._thumb_box = (0.0, 0.0)
+            return
+        top, bottom, y1, y2 = self._thumb_geometry()
+        tw = 6.0
+        x1 = max(1.0, w - tw - 2.0)
+        x2 = x1 + tw
+        active = self._hover or self._drag is not None
+        if active:
+            track = C.get("ui_border_default", C["border"])
+            round_rect(self, x1, top, x2, bottom, tw / 2.0, fill=track, outline=track)
+        col = C.get("ui_focus", C["dark"]) if active else C.get("ui_border_strong", C["border_strong"])
+        round_rect(self, x1, y1, x2, y2, tw / 2.0, fill=col, outline=col)
+        self._thumb_box = (y1, y2)
+
+    def _call(self, *args):
+        try:
+            self.command(*args)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_press(self, event):
+        if self._last - self._first >= 0.9999:
+            return "break"
+        y1, y2 = self._thumb_box
+        if y1 <= event.y <= y2:
+            self._drag = (event.y, self._first)
+        else:
+            page = max(0.05, (self._last - self._first) * 0.9)
+            frac = max(0.0, min(1.0, self._first + (-page if event.y < y1 else page)))
+            self._call("moveto", frac)
+        self._redraw()
+        return "break"
+
+    def _on_drag(self, event):
+        if self._drag is None:
+            return "break"
+        top, bottom, _y1, _y2 = self._thumb_geometry()
+        span = max(1e-6, self._last - self._first)
+        th = max(28.0, (bottom - top) * span)
+        track = max(1.0, (bottom - top) - th)
+        start_y, start_first = self._drag
+        frac = start_first + (event.y - start_y) / track * (1.0 - span)
+        self._call("moveto", max(0.0, min(1.0 - span, frac)))
+        self._redraw()
+        return "break"
+
+    def _on_release(self, _event=None):
+        if self._drag is not None:
+            self._drag = None
+            self._redraw()
+        return "break"
+
+    def _on_wheel(self, event):
+        if not getattr(event, "delta", 0):
+            return "break"
+        steps = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+        self._call("scroll", steps * 3, "units")
+        return "break"
 
 
 class ScrollFrame(tk.Frame):
@@ -1220,7 +1658,7 @@ class ScrollFrame(tk.Frame):
 
     def __init__(self, parent, bg=None, *, autohide=True, follow_bottom=False, **kw):
         if bg is None:
-            bg = C["panel"]
+            bg = C.get("ui_surface_1", C["panel"])
         super().__init__(parent, bg=bg, **kw)
         self._bg = bg
         # v3.0.52：follow_bottom 用于对话消息流（默认关闭以保持设备列表 / 体检列表等原有行为）；
@@ -1228,12 +1666,16 @@ class ScrollFrame(tk.Frame):
         self.follow_bottom = bool(follow_bottom)
         self.follow = True
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
-        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self._on_vbar)
+        self.vbar = ThinScrollBar(self, command=self._on_vbar, bg=bg, width=10, height=40)
         self.canvas.configure(yscrollcommand=self.vbar.set)
         self.canvas.grid(row=0, column=0, sticky="nsew")
+        # v3.0.58 设计规范增补：滚动条固定保留 10px 稳定槽位（与 Web scrollbar-gutter: stable 一致），
+        # 不再随内容多少 grid/grid_remove——否则出现/隐藏滚动条会改变画布宽度，触发换行高度变化与自动隐藏相互拉扯的布局死循环。
+        # 内容不足一屏时 ThinScrollBar 自身不绘制滑块，视觉上仍是自动隐藏。
         self.vbar.grid(row=0, column=1, sticky="ns")
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, minsize=10, weight=0)
         self.body = tk.Frame(self.canvas, bg=bg)
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
         self.body.bind("<Configure>", self._on_body)
@@ -1274,13 +1716,8 @@ class ScrollFrame(tk.Frame):
                 total = max(1, bounds[3] - bounds[1])
                 offset = max(0.0, min(float(total), old_top - bounds[1]))
                 self.canvas.yview_moveto(offset / total)
-            if self._autohide and bounds:
-                height = self.canvas.winfo_height()
-                if height > 1 and bounds[3] - bounds[1] > height + 1:
-                    if not self.vbar.winfo_manager():
-                        self.vbar.grid()
-                elif self.vbar.winfo_manager():
-                    self.vbar.grid_remove()
+            # v3.0.58：滚动条槽位常驻（见 __init__），内容不足一屏时由 ThinScrollBar.set 自动隐藏滑块，
+            # 不再在这里 grid/grid_remove 切换宽度，避免画布宽度与换行高度相互触发的布局振荡。
         except Exception:  # noqa: BLE001
             pass
 
@@ -1391,6 +1828,7 @@ def show_toast(root: tk.Misc, msg: str, ms: int = 2800):
         except Exception:  # noqa: BLE001
             pass
         root._itexe_toast = win
+        fade_in_window(win, motion_delay("fast"))
 
         def hide():
             try:

@@ -102,10 +102,116 @@
     api('/api/ui-state', { method: 'PUT', body: patch }).catch(() => {});
   }
 
+  /* ------------------------------------------------------------
+     统一设计规范运行时辅助（与 app/design_tokens.json 保持同步）
+     ------------------------------------------------------------ */
+  const MOTION_MS = { fast: 150, base: 180, slow: 200 };
+  const reducedMotionQuery = (window.matchMedia) ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function prefersReducedMotion() { return !!(reducedMotionQuery && reducedMotionQuery.matches); }
+  function motionMs(kind) { return prefersReducedMotion() ? 0 : (MOTION_MS[kind] || MOTION_MS.base); }
+  function ico(name, cls) {
+    return '<svg class="ico' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + esc(name) + '"/></svg>';
+  }
+  function docIcon(name) {
+    const ext = String(name || '').toLowerCase().match(/\.[a-z0-9]+$/);
+    const e = ext ? ext[0] : '';
+    const kind = e === '.pdf' ? 'pdf' : (e === '.docx' || e === '.doc' ? 'doc' : (e === '.xlsx' || e === '.xls' || e === '.csv' ? 'sheet' : (e === '.pptx' || e === '.ppt' ? 'slide' : 'file')));
+    return '<span class="doc-ico">' + ico(kind) + '</span>';
+  }
+  function reasonHeadHtml(text) {
+    return ico('brain') + '<span>' + esc(text) + '</span>';
+  }
+  function setReasonHead(el, text) {
+    if (!el) return;
+    el.innerHTML = reasonHeadHtml(text);
+  }
+  function animateTabPanel(el) {
+    if (!el || el.classList.contains('hidden') || prefersReducedMotion()) return;
+    el.classList.remove('ds-tab-enter');
+    void el.offsetWidth;
+    el.classList.add('ds-tab-enter');
+    const done = () => el.classList.remove('ds-tab-enter');
+    el.addEventListener('animationend', done, { once: true });
+    setTimeout(done, motionMs('base') + 80);
+  }
+
+  /* 统一滚动跟随：所有页面只在“位于底部”时自动跟随，用户上滚 / 拖动滚动条 / 触摸后暂停并保持阅读位置 */
+  const scrollFollowState = new WeakMap();
+  function scrollGap(el) { return el ? (el.scrollHeight - el.scrollTop - el.clientHeight) : 0; }
+  function scrollAtBottom(el, threshold) {
+    if (!el) return true;
+    const limit = (threshold === undefined || threshold === null) ? 48 : threshold;
+    return scrollGap(el) <= limit;
+  }
+  function bindScrollFollow(el, threshold) {
+    if (!el) return null;
+    const th = (threshold === undefined || threshold === null) ? 48 : threshold;
+    let st = scrollFollowState.get(el);
+    if (st) { st.threshold = th; return st; }
+    st = { pinned: true, userScrolling: false, threshold: th, frame: 0 };
+    scrollFollowState.set(el, st);
+    const atBottom = () => scrollAtBottom(el, st.threshold);
+    const canScroll = () => el.scrollHeight > el.clientHeight + 1;
+    el.addEventListener('scroll', () => {
+      const bottom = atBottom();
+      if (st.userScrolling && !bottom) { st.pinned = false; return; }
+      if (bottom) st.pinned = true;
+    }, { passive: true });
+    el.addEventListener('wheel', (e) => {
+      if (e.deltaY < 0) { if (canScroll()) st.pinned = false; }
+      else if (e.deltaY > 0 && atBottom()) st.pinned = true;
+    }, { passive: true });
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' || e.target === el) st.userScrolling = true;
+    }, true);
+    const endUserScroll = () => { st.userScrolling = false; };
+    window.addEventListener('pointerup', endUserScroll, true);
+    window.addEventListener('pointercancel', endUserScroll, true);
+    el.addEventListener('touchstart', () => { st.userScrolling = true; }, { passive: true });
+    el.addEventListener('touchend', endUserScroll, { passive: true });
+    el.addEventListener('touchcancel', endUserScroll, { passive: true });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+        if (canScroll()) st.pinned = false;
+      } else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'End') {
+        if (atBottom()) st.pinned = true;
+      }
+    });
+    return st;
+  }
+  function scrollFollowPinned(el) {
+    const st = scrollFollowState.get(el);
+    return st ? st.pinned : true;
+  }
+  function setScrollFollowPinned(el, pinned) {
+    if (!el) return;
+    const st = bindScrollFollow(el);
+    if (st) { st.pinned = !!pinned; st.userScrolling = false; }
+  }
+  function resetScrollFollow(el) {
+    if (!el) return;
+    const st = bindScrollFollow(el);
+    if (st) { st.pinned = true; st.userScrolling = false; }
+  }
+  function scrollFollowStick(el, force, threshold) {
+    if (!el) return;
+    const st = bindScrollFollow(el, threshold);
+    if (!st) return;
+    if (force === true) { st.pinned = true; st.userScrolling = false; }
+    if (!st.pinned) return;
+    if (st.frame) return;
+    st.frame = requestAnimationFrame(() => {
+      st.frame = 0;
+      if (!st.pinned) return;
+      el.scrollTop = el.scrollHeight;
+    });
+  }
+
   /* ------------------------------------------------------------ 界面主题（默认 / 黑夜主机 / 护眼 / 墨水） */
   const THEME_LABELS = { default: '默认', night: '黑夜主机', eye: '护眼', ink: '墨水' };
   const THEME_NAMES = { default: '默认主题', night: '黑夜主机', eye: '护眼主题', ink: '墨水主题' };
   let currentTheme = 'default';
+  let themeTransitionTimer = 0;
 
   function themeNormalize(name) {
     const t = String(name || '').trim().toLowerCase();
@@ -114,8 +220,14 @@
 
   function themeApply(name, persist) {
     const t = themeNormalize(name);
-    currentTheme = t;
     const root = document.documentElement;
+    const changing = root.getAttribute('data-theme') !== t;
+    if (changing && !prefersReducedMotion()) {
+      root.classList.add('ds-theme-transition');
+      clearTimeout(themeTransitionTimer);
+      themeTransitionTimer = setTimeout(() => root.classList.remove('ds-theme-transition'), motionMs('slow') + 20);
+    }
+    currentTheme = t;
     root.setAttribute('data-theme', t);
     root.setAttribute('data-theme-name', t);
     const label = $('#themeLabel');
@@ -1093,6 +1205,7 @@
     // v3.0.52：用户上滚 / 拖动滚动条 / 触摸滑动查看历史后暂停自动跟随，避免流式输出与手动滚动互相拉扯造成跳动。
     // 只有用户主动操作（滚轮、按下滚动条、触摸、键盘）才视为离开底部；自动贴底或内容增长触发的 scroll 事件
     // 只要仍不在底部不会误将跟随状态关掉（重新回到底部时恢复跟随）。
+    // v3.0.58 设计规范增补：与 SSH 终端 / AI 输出 / 思考过程共用相同底部跟随语义（位于底部才跟随，上滚后保持阅读位置）。
     feed.addEventListener('scroll', () => {
       const atBottom = feedAtBottom();
       if (feedUserScrolling && !atBottom) { feedPinned = false; return; }
@@ -1218,7 +1331,7 @@
     const head = document.createElement('div');
     head.className = 'recovery-head';
     const title = document.createElement('strong');
-    title.textContent = '⚠ 数据恢复提示（' + items.length + ' 条）';
+    title.innerHTML = ico('alert') + ' <span>数据恢复提示（' + items.length + ' 条）</span>';
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'ghost-btn small';
@@ -1271,7 +1384,7 @@
       docs.forEach((f) => {
         const chip = document.createElement('span');
         chip.className = 'user-doc-chip';
-        chip.textContent = '📄 ' + (f.name || '文档');
+        chip.innerHTML = ico('file') + ' <span>' + esc(f.name || '文档') + '</span>';
         list.appendChild(chip);
       });
       bubble.appendChild(list);
@@ -1294,7 +1407,7 @@
       '<div class="evidence-list" data-kind="evidence-list"></div>' +
       '<div class="proposal-list" data-kind="proposal-list"></div>' +
       '<div class="reason-box" style="display:none">' +
-        '<div class="reason-head">🧠 思考过程（展开）</div>' +
+        '<div class="reason-head">' + reasonHeadHtml('思考过程（展开）') + '</div>' +
         '<div class="reason-body"></div>' +
       '</div>' +
       '<div class="pre-list"></div>' +
@@ -1304,7 +1417,7 @@
       '<div class="stream-text" style="display:none"></div>' +
       '<div class="thinking"><span class="spinner"></span><span class="thinking-text">正在分析…</span></div>';
     feedAppend(el);
-    return {
+    const shell = {
       el: el,
       steps: el.querySelector('.tool-steps'),
       evidence: el.querySelector('.evidence-list'),
@@ -1320,6 +1433,8 @@
       thinking: el.querySelector('.thinking'),
       thinkingText: el.querySelector('.thinking-text'),
     };
+    bindScrollFollow(shell.reasonBody, 32);
+    return shell;
   }
 
   function addToolChip(shell, label) {
@@ -1461,7 +1576,7 @@
   function highlightFix(id) {
     const el = document.querySelector('.fix-card[data-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
       el.classList.add('flash');
       setTimeout(() => el.classList.remove('flash'), 1500);
     }
@@ -1556,18 +1671,18 @@
       if (shell.reasonBox.style.display === 'none') return;
       reasonDone = true;
       shell.reasonBox.classList.remove('open');
-      shell.reasonHead.textContent = '🧠 思考过程（' + shell.reasonBody.textContent.length + ' 字） （展开）';
+      setReasonHead(shell.reasonHead, '思考过程（' + shell.reasonBody.textContent.length + ' 字） （展开）');
     }
     shell.reasonHead.addEventListener('click', () => {
       const n = shell.reasonBody.textContent.length;
-      const label = reasonDone ? ('🧠 思考过程（' + n + ' 字）') : ('🧠 深度思考中…（' + n + ' 字）');
+      const label = reasonDone ? ('思考过程（' + n + ' 字）') : ('深度思考中…（' + n + ' 字）');
       if (shell.reasonBox.classList.contains('open')) {
         shell.reasonBox.classList.remove('open');
-        shell.reasonHead.textContent = label + ' （展开）';
+        setReasonHead(shell.reasonHead, label + ' （展开）');
       } else {
         shell.reasonBox.classList.add('open');
-        shell.reasonHead.textContent = label + ' （收起）';
-        shell.reasonBody.scrollTop = shell.reasonBody.scrollHeight;
+        setReasonHead(shell.reasonHead, label + ' （收起）');
+        scrollFollowStick(shell.reasonBody, true, 32);
       }
     });
 
@@ -1601,8 +1716,8 @@
             if (!shell.reasonBox.classList.contains('open')) shell.reasonBox.classList.add('open');
             shell.reasonBody.textContent += t;
             const n = shell.reasonBody.textContent.length;
-            shell.reasonHead.textContent = '🧠 深度思考中…（' + n + ' 字） （收起）';
-            shell.reasonBody.scrollTop = shell.reasonBody.scrollHeight;
+            setReasonHead(shell.reasonHead, '深度思考中…（' + n + ' 字） （收起）');
+            scrollFollowStick(shell.reasonBody, false, 32);
             shell.thinkingText.textContent = state.hideThinking ? '深度思考中（思考过程已隐藏）…' : '深度思考中…（已输出 ' + n + ' 字）';
           }
         } else if (ev.type === 'assistant_delta') {
@@ -1641,7 +1756,8 @@
             cap.className = 'image-cap';
             const kindLabel = ev.source === 'screenshot' ? '截图' : '图片';
             cap.innerHTML = '<span class="type-tag tag-image">' + kindLabel + '</span> ' +
-              esc((ev.source === 'screenshot' ? '📸 屏幕截屏' : '🖼 读取图片')
+              ico(ev.source === 'screenshot' ? 'monitor' : 'image') + ' ' +
+              esc((ev.source === 'screenshot' ? '屏幕截屏' : '读取图片')
                 + ' · ' + (ev.device || '本机') + (ev.name ? ' · ' + ev.name : '') + (ev.path ? ' · ' + ev.path : ''));
             const img = document.createElement('img');
             const blob = imageBlob(ev.data);
@@ -2168,6 +2284,7 @@
     $$('#rpTabs .rp-tab').forEach((b) => b.classList.toggle('active', b.dataset.rp === tab));
     $('#rpFixes').classList.toggle('hidden', tab !== 'fixes');
     $('#rpOps').classList.toggle('hidden', tab !== 'ops');
+    animateTabPanel($(tab === 'ops' ? '#rpOps' : '#rpFixes'));
   }
 
   function setRightPanel(closed, persist = true) {
@@ -3599,6 +3716,7 @@
     ssh.screen = null;
     ssh.history = [];
     ssh.follow = true;
+    setScrollFollowPinned($('#sshScreen'), true);
     ssh.lastHtml = '';
     ssh.pendingHtml = '';
     ssh.inputQueue = [];
@@ -4143,7 +4261,8 @@
       }
     }
     screenEl.classList.toggle('focused', document.activeElement === $('#sshInput'));
-    if (ssh.follow) screenEl.scrollTop = screenEl.scrollHeight;
+    bindScrollFollow(screenEl, 24);
+    if (ssh.follow) scrollFollowStick(screenEl, false, 24);
   }
 
   function sshApply(d) {
@@ -4302,6 +4421,7 @@
       ssh.screen = null;
       ssh.history = [];
       ssh.follow = true;
+      setScrollFollowPinned($('#sshScreen'), true);
       ssh.pendingHtml = '';
       ssh.alive = aliveNow;
       ssh.lastCols = Number(sess.cols || sz.cols);
@@ -4948,6 +5068,7 @@
     ssh.lastHtml = '';
     ssh.pendingHtml = '';
     ssh.follow = true;
+    setScrollFollowPinned($('#sshScreen'), true);
     sshRender(true);
     try { $('#sshScreen').scrollTop = 0; } catch (e) { /* ignore */ }
   }
@@ -4965,6 +5086,7 @@
       if (d && d.ok) {
         ssh.cursor = Number(d.cursor || ssh.cursor || 0);
         ssh.follow = true;
+        setScrollFollowPinned($('#sshScreen'), true);
         sshApply(d);
         try { $('#sshScreen').scrollTop = 0; } catch (e) { /* ignore */ }
       } else {
@@ -5085,13 +5207,15 @@
     return el;
   }
 
-  function sshAiScrollActive() {
+  function sshAiScrollActive(force) {
     const log = $('#sshAiLog');
-    if (log) log.scrollTop = log.scrollHeight;
+    if (!log) return;
+    bindScrollFollow(log, 32);
+    scrollFollowStick(log, force === true, 32);
   }
 
   function sshAiScrollFor(hostKey) {
-    if (hostKey === ssh.activeKey) sshAiScrollActive();
+    if (hostKey === ssh.activeKey) sshAiScrollActive(false);
   }
 
   function sshAiRestoreForActive() {
@@ -5108,6 +5232,7 @@
     if (log) {
       log.innerHTML = '';
       log.appendChild(ai.logEl);
+      resetScrollFollow(log);
     }
     const hasContent = !!(ai.logEl && ai.logEl.childNodes.length > 0);
     const show = !!(ai.panelVisible || ai.running || ai.result || hasContent);
@@ -5116,7 +5241,7 @@
     sshAiSyncLayout();
     sshAiStatusDom(ai.statusText || '', ai.statusTone || '');
     sshAiSyncExport();
-    if (show) sshAiScrollActive();
+    if (show) sshAiScrollActive(true);
   }
 
   function sshSyncActiveAiUi() {
@@ -5298,9 +5423,9 @@
     if (!ui.reasonHead) return;
     const n = String(ui.reasonRaw || '').length;
     const arrow = ui.reasonOpen ? '（收起）' : '（展开）';
-    ui.reasonHead.textContent = ui.reasonDone
-      ? ('🧠 思考过程（' + n + ' 字） ' + arrow)
-      : ('🧠 深度思考中…（' + n + ' 字） ' + arrow);
+    setReasonHead(ui.reasonHead, ui.reasonDone
+      ? ('思考过程（' + n + ' 字） ' + arrow)
+      : ('深度思考中…（' + n + ' 字） ' + arrow));
   }
 
   function sshAiReasonEnsure(ui) {
@@ -5308,19 +5433,21 @@
     const log = ui.log;
     if (!log) return ui;
     const block = sshAiEl('div', 'ai-block ai-reason open');
-    const head = sshAiEl('div', 'ai-reason-head', '🧠 深度思考中…（0 字） （收起）');
+    const head = sshAiEl('div', 'ai-reason-head');
+    head.innerHTML = reasonHeadHtml('深度思考中…（0 字） （收起）');
     const body = sshAiEl('div', 'ai-reason-body');
     block.appendChild(head);
     block.appendChild(body);
     log.appendChild(block);
     ui.reasonBlock = block; ui.reasonHead = head; ui.reasonBody = body;
     ui.reasonRaw = ''; ui.reasonOpen = true; ui.reasonDone = false;
+    bindScrollFollow(body, 32);
     head.addEventListener('click', () => {
       if (!ui.reasonBlock) return;
       ui.reasonOpen = !ui.reasonOpen;
       ui.reasonBlock.classList.toggle('open', ui.reasonOpen);
       sshAiReasonHeader(ui);
-      if (ui.reasonOpen) ui.reasonBody.scrollTop = ui.reasonBody.scrollHeight;
+      if (ui.reasonOpen) scrollFollowStick(ui.reasonBody, true, 32);
     });
     return ui;
   }
@@ -5335,7 +5462,7 @@
     ui.reasonBody.textContent = ui.reasonRaw;
     if (!ui.reasonOpen) { ui.reasonOpen = true; ui.reasonBlock.classList.add('open'); }
     sshAiReasonHeader(ui);
-    ui.reasonBody.scrollTop = ui.reasonBody.scrollHeight;
+    scrollFollowStick(ui.reasonBody, false, 32);
     sshAiScrollFor(ui.hostKey);
   }
 
@@ -5425,6 +5552,7 @@
     const hostKey = ssh.activeKey;
     const log = ai.logEl;
     log.innerHTML = '';
+    resetScrollFollow(log);
     ai.result = null;
     ai.panelVisible = true;
     ai.statusText = '模型正在处理…（会在当前终端会话中执行命令）';
@@ -5793,7 +5921,7 @@
       return;
     }
     box.innerHTML = '<div class="notes-recent-title">最近打开</div>' + recent.map((n) =>
-      '<button type="button" class="notes-recent-item" data-recent-path="' + esc(String(n.path)) + '" title="' + esc(String(n.path)) + '">📄 ' + esc(String(n.name || n.path)) + '</button>'
+      '<button type="button" class="notes-recent-item" data-recent-path="' + esc(String(n.path)) + '" title="' + esc(String(n.path)) + '">' + ico('file') + ' <span>' + esc(String(n.name || n.path)) + '</span></button>'
     ).join('');
     box.classList.remove('hidden');
   }
@@ -5814,7 +5942,7 @@
         const metaBits = [n.dir ? String(n.dir) : '', tagBits].filter(Boolean).join(' · ') || '根目录';
         const snippet = String(n.snippet || '').trim() || '（空笔记）';
         return '<div class="notes-tree-note notes-search-hit' + active + '" data-path="' + esc(path) + '" title="' + esc(path) + '">' +
-          '<span class="notes-hit-name">📄 ' + esc(String(n.name || path)) + '</span>' +
+          '<span class="notes-hit-name">' + ico('file') + ' ' + esc(String(n.name || path)) + '</span>' +
           '<span class="notes-hit-snippet">' + esc(snippet) + '</span>' +
           '<span class="notes-hit-meta">' + esc(metaBits) + '</span></div>';
       }).join('');
@@ -5844,7 +5972,7 @@
       const tagBits = (n.tags || []).map((t) => '#' + String(t)).join(' ');
       const tip = path + (tagBits ? '  ' + tagBits : '');
       const suffix = tagBits ? ' <span class="notes-grp-count">' + esc(tagBits) + '</span>' : '';
-      html.push('<div class="' + cls + '" data-path="' + esc(path) + '" style="padding-left:' + (12 + depth * 14) + 'px" title="' + esc(tip) + '"><span style="overflow:hidden;text-overflow:ellipsis">📄 ' + esc(String(n.name || path)) + '</span>' + suffix + '</div>');
+      html.push('<div class="' + cls + '" data-path="' + esc(path) + '" style="padding-left:' + (12 + depth * 14) + 'px" title="' + esc(tip) + '"><span class="notes-tree-label" style="overflow:hidden;text-overflow:ellipsis">' + ico('file') + ' ' + esc(String(n.name || path)) + '</span>' + suffix + '</div>');
     }
     function addDir(dir, label, depth) {
       const open = !notesState.collapsed[dir];
@@ -6582,7 +6710,7 @@
       const tags = (it.tags || []).map((t) => '#' + String(t)).join(' ');
       const metaBits = [it.path || '', String(it.deleted || ''), notesFormatSize(it.size), tags].filter(Boolean).join(' · ');
       return '<div class="notes-trash-item" data-trash-id="' + esc(String(it.id)) + '">' +
-        '<div class="notes-trash-main"><div class="notes-trash-name">📄 ' + esc(String(it.name || it.path || '')) + '</div>' +
+        '<div class="notes-trash-main"><div class="notes-trash-name">' + ico('file') + ' ' + esc(String(it.name || it.path || '')) + '</div>' +
         '<div class="notes-trash-meta">' + esc(metaBits) + '</div>' +
         '<div class="notes-trash-preview">' + esc(String(it.preview || '（无文本预览）')) + '</div></div>' +
         '<div class="notes-trash-actions"><button type="button" class="ghost-btn small" data-trash-restore="' + esc(String(it.id)) + '">恢复</button>' +
@@ -7909,8 +8037,8 @@
     } catch (e) { /* 服务可能已关闭 */ }
     document.body.innerHTML =
       '<div style="display:flex;height:100vh;align-items:center;justify-content:center;flex-direction:column;gap:10px;' +
-      'font-family:inherit;color:#6b7280;font-size:15px;background:#fff">' +
-      '<div style="font-size:34px">👋</div><div>Windows AI助手已退出，可关闭本页面。</div></div>';
+      'font-family:inherit;color:var(--color-text-muted);font-size:15px;background:var(--color-surface-1)">' +
+      '<div class="bye-logo">' + ico('tool', 'ico-lg') + '</div><div>Windows AI助手已退出，可关闭本页面。</div></div>';
     try { window.close(); } catch (e) { /* 浏览器可能拒绝关闭非脚本打开的页面 */ }
   }
 
@@ -8317,6 +8445,10 @@
     if (notesBtn) notesBtn.classList.toggle('active', tab === 'notes');
     const toolsBtn = $('#btnQuickTools');
     if (toolsBtn) toolsBtn.classList.toggle('active', tab === 'tools');
+    const activePanel = {
+      chat: '#panelChat', cmd: '#panelCmd', ssh: '#panelSsh', notes: '#panelNotes', tools: '#panelTools',
+    }[tab];
+    animateTabPanel(activePanel ? $(activePanel) : null);
     if (tab === 'tools') openToolsView();
     if (tab === 'cmd') setTimeout(() => $('#cmdInput').focus(), 50);
   }
@@ -8364,10 +8496,8 @@
         return '<div class="thumb" title="' + esc(f.name || '图片') + '"><img src="' + esc(f.thumbUrl || f.url) + '" alt="' +
           esc(f.name || '图片') + '"><button data-idx="' + i + '" title="移除">×</button></div>';
       }
-      const ext = String(f.ext || fileExt(f.name) || '').toLowerCase();
-      const ico = ext === '.pdf' ? '📕' : (ext === '.docx' ? '📘' : (ext === '.xlsx' ? '📗' : (ext === '.pptx' ? '📙' : '📄')));
       return '<div class="thumb doc-thumb" title="' + esc(f.name || '文档') + '（' + esc(fmtSize(f.size)) + '）">' +
-        '<span class="doc-ico">' + ico + '</span><span class="doc-name">' + esc(f.name || '文档') + '</span>' +
+        docIcon(f.name || '文档') + '<span class="doc-name">' + esc(f.name || '文档') + '</span>' +
         '<button data-idx="' + i + '" title="移除">×</button></div>';
     }).join('');
   }
@@ -9170,9 +9300,11 @@
         if (sshSelectionText()) return;
         sshFocusInput();
       });
+      bindScrollFollow(sshScreenEl, 24);
       sshScreenEl.addEventListener('scroll', () => {
-        ssh.follow = (sshScreenEl.scrollHeight - sshScreenEl.scrollTop - sshScreenEl.clientHeight) < 24;
-      });
+        // 统一跟随控制器：上滚 / 拖动滚动条后暂停自动贴底，回到底部时自动恢复
+        ssh.follow = scrollFollowPinned(sshScreenEl) && scrollAtBottom(sshScreenEl, 24);
+      }, { passive: true });
       // v3.0.50：把本地文件拖入终端画面直接上传到当前 SSH 主机家目录
       const sshDropAllowed = (e) => {
         const dt = e.dataTransfer;

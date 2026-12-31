@@ -38,8 +38,8 @@ def main() -> int:
     env = os.environ.copy()
     env.setdefault("PYINSTALLER_CONFIG_DIR", str(BUILD / "pyinstaller-cache"))
     for name, entry, version_file, resources in (
-        (CONTROLLER, "desktop_controller.py", "version_controller.txt", ["remote_agent;remote_agent", "app/resources;app/resources", "version.json;."]),
-        (CLIENT, "desktop_agent.py", "version_agent.txt", ["version.json;."]),
+        (CONTROLLER, "desktop_controller.py", "version_controller.txt", ["remote_agent;remote_agent", "app/resources;app/resources", "app/design_tokens.json;app", "version.json;."]),
+        (CLIENT, "desktop_agent.py", "version_agent.txt", ["app/design_tokens.json;app", "version.json;."]),
     ):
         args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
                 "--name", name, "--icon", str(BUILD / "app.ico"), "--version-file", str(BUILD / version_file),

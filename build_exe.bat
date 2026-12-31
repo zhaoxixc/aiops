@@ -8,10 +8,10 @@ python tools\version_sync.py --no-dist || goto :err
 echo [2/5] 打包管理端 exe（Windows AI助手-管理端.exe）…
 if exist "dist\Windows AI助手.exe" del /f /q "dist\Windows AI助手.exe" >nul 2>nul
 if exist "dist\Windows AI助手-协助端.exe" del /f /q "dist\Windows AI助手-协助端.exe" >nul 2>nul
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Windows AI助手-管理端" --icon "build\app.ico" --version-file "build\version_controller.txt" --add-data "build/app.ico;build" --add-data "remote_agent;remote_agent" --add-data "app/resources;app/resources" --add-data "version.json;." desktop_controller.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Windows AI助手-管理端" --icon "build\app.ico" --version-file "build\version_controller.txt" --add-data "build/app.ico;build" --add-data "remote_agent;remote_agent" --add-data "app/resources;app/resources" --add-data "app/design_tokens.json;app" --add-data "version.json;." desktop_controller.py
 if errorlevel 1 goto :err
 echo [3/5] 打包客户端 exe（Windows AI助手-客户端.exe）…
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Windows AI助手-客户端" --icon "build\app.ico" --version-file "build\version_agent.txt" --add-data "build/app.ico;build" --add-data "version.json;." desktop_agent.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Windows AI助手-客户端" --icon "build\app.ico" --version-file "build\version_agent.txt" --add-data "build/app.ico;build" --add-data "app/design_tokens.json;app" --add-data "version.json;." desktop_agent.py
 if errorlevel 1 goto :err
 echo [4/5] 准备 dist\data 本机配置（已存在则保留用户配置，不覆盖）…
 if not exist dist\data mkdir dist\data

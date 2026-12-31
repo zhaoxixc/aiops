@@ -37,6 +37,7 @@ namespace WindowsAIAssistant.Native
             };
             if (resizable) dialog.MinimumSize = new Size(Math.Min(900, w) + 16, Math.Min(600, h) + 39);
             dialog.HandleCreated += delegate { Theme.ApplyTitleBar(dialog, Theme.Current == "night"); };
+            dialog.Shown += delegate { Motion.FadeIn(dialog); };
             return dialog;
         }
 

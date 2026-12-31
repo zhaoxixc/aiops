@@ -32,22 +32,28 @@ namespace WindowsAIAssistant.Native
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g=e.Graphics;g.Clear(Parent==null?Theme.White:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+            Graphics g=e.Graphics;g.Clear(Parent==null?Theme.Surface1:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
             if(Width<3||Height<3)return;
-            Color fill = Theme.White;
+            Color fill = Theme.Surface1;
             if (Circle) fill = !Enabled ? Theme.Disabled : down ? Theme.Selected : Theme.Hover;
             else if (Dark) fill = !Enabled ? Color.FromArgb(30, 45, 57) : down ? Color.FromArgb(50, 82, 103) : hover ? Color.FromArgb(46, 74, 92) : BackColor;
             else if (!Enabled) fill = Theme.Disabled;
-            else if (Primary && Danger) fill = down ? Color.FromArgb(144, 37, 37) : hover ? Color.FromArgb(199, 61, 61) : Theme.Red;
-            else if (Primary) fill = down ? Theme.PrimaryDown : hover ? Theme.PrimaryHover : Theme.Green;
+            else if (Primary && Danger) fill = down ? Theme.Mix(Theme.Danger, Color.Black, .20f) : hover ? Theme.Mix(Theme.Danger, Color.Black, .10f) : Theme.Danger;
+            else if (Primary) fill = down ? Theme.BrandActive : hover ? Theme.BrandHover : Theme.Brand;
             else if (SelectedStyle || down) fill = Theme.Selected;
             else if (hover) fill = Theme.Hover;
             Color border = Circle
-                ? (!Enabled ? Theme.Border : (hover || down || Focused) ? Theme.HoverBorder : Theme.Border)
+                ? (!Enabled ? Theme.BorderSubtle : (hover || down || Focused) ? Theme.BorderStrong : Theme.BorderSubtle)
                 : (Dark ? (!Enabled ? Color.FromArgb(42, 61, 75) : (hover || down || Focused) ? Color.FromArgb(100, 145, 168) : Color.FromArgb(58, 84, 102))
-                : (!Enabled ? Theme.Border : Primary ? fill : SelectedStyle ? Theme.HoverBorder : Focused ? Theme.Focus : Theme.Border));
-            float radius = Circle ? Math.Min(Width - 3, Height - 3) / 2f : Math.Max(5, e.Graphics.DpiX / 96 * 7);
+                : (!Enabled ? Theme.BorderSubtle : Primary ? fill : SelectedStyle ? Theme.BorderStrong : Focused ? Theme.Focus : Theme.BorderSubtle));
+            float radius = Circle ? Math.Min(Width - 3, Height - 3) / 2f : Math.Max(5, e.Graphics.DpiX / 96 * DesignTokens.RadiusControl);
             Shapes.Card(g,new RectangleF(1,1,Width-3,Height-3),radius,fill,border);
+            if (Focused && !Dark && !Primary && !Circle && Enabled)
+            {
+                // 统一焦点态：2px 焦点色描边（与 Web :focus-visible / Tk PillButton 一致）
+                using (var fp = new Pen(Theme.Focus, DesignTokens.FocusRingWidth)) using (var fpath = Shapes.Round(new RectangleF(1, 1, Width - 3, Height - 3), radius))
+                    g.DrawPath(fp, fpath);
+            }
             if (Circle && PlusGlyph)
             {
                 float s = Math.Max(1f, e.Graphics.DpiX / 96f), cx = Width / 2f, cy = Height / 2f, arm = 5.5f * s;
@@ -59,7 +65,7 @@ namespace WindowsAIAssistant.Native
                 }
                 return;
             }
-            Color textColor = !Enabled ? (Dark ? Color.FromArgb(116, 137, 149) : Theme.DisabledText) : Primary ? Color.White : SelectedStyle ? Theme.Green : ForeColor;
+            Color textColor = !Enabled ? (Dark ? Color.FromArgb(116, 137, 149) : Theme.DisabledText) : Primary ? Theme.OnPrimary : SelectedStyle ? Theme.Brand : ForeColor;
             if (Chevron)
             {
                 float ls = Math.Max(1f, e.Graphics.DpiX / 96f);
@@ -95,12 +101,12 @@ namespace WindowsAIAssistant.Native
             float s = Math.Max(1f, e.Graphics.DpiX / 96f);
             float box = 17f * s, x = 3f * s, y = (Height - box) / 2f;
             var rect = new RectangleF(x, y, box, box);
-            Color fill = Checked ? (hover ? Theme.PrimaryHover : Theme.Green) : (hover ? Theme.Selected : Theme.White);
-            Color border = Checked ? fill : (hover || Focused ? Theme.Focus : Theme.Border);
-            Shapes.Card(g, rect, 5f * s, fill, border);
+            Color fill = Checked ? (hover ? Theme.BrandHover : Theme.Brand) : (hover ? Theme.Selected : Theme.Surface1);
+            Color border = Checked ? fill : (hover || Focused ? Theme.Focus : Theme.BorderStrong);
+            Shapes.Card(g, rect, DesignTokens.RadiusSm * 0.85f * s, fill, border);
             if (Checked)
             {
-                using (var pen = new Pen(Color.White, 2f * s))
+                using (var pen = new Pen(Theme.OnPrimary, 2f * s))
                 {
                     pen.StartCap = pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
                     g.DrawLines(pen, new[] { new PointF(x + 4.2f * s, y + 8.6f * s), new PointF(x + 7.4f * s, y + 11.8f * s), new PointF(x + 12.8f * s, y + 5.2f * s) });
@@ -108,7 +114,7 @@ namespace WindowsAIAssistant.Native
             }
             else if (Focused)
             {
-                using (var pen = new Pen(Theme.Green, 1.5f * s)) g.DrawEllipse(pen, x - 2 * s, y - 2 * s, box + 4 * s, box + 4 * s);
+                using (var pen = new Pen(Theme.Focus, DesignTokens.FocusRingWidth * s)) g.DrawEllipse(pen, x - 2 * s, y - 2 * s, box + 4 * s, box + 4 * s);
             }
             int textX = (int)Math.Round(x + box + 7f * s);
             TextRenderer.DrawText(g, Text, Font, new Rectangle(textX, 0, Math.Max(1, Width - textX), Height), Enabled ? ForeColor : Theme.DisabledText,
@@ -140,13 +146,13 @@ namespace WindowsAIAssistant.Native
             float radius = Math.Min(rect.Width, rect.Height) / 2f;
             using (var shadow = Shapes.Round(new RectangleF(rect.X, rect.Y + 2 * s, rect.Width, rect.Height), radius))
             using (var brush = new SolidBrush(Color.FromArgb(22, 18, 46, 34))) g.FillPath(brush, shadow);
-            Color fill = down ? Theme.Selected : hover ? Theme.Hover : Theme.White;
-            Color border = (hover || down || Focused) ? Theme.HoverBorder : Theme.Border;
+            Color fill = down ? Theme.Selected : hover ? Theme.Hover : Theme.Surface1;
+            Color border = (hover || down || Focused) ? Theme.Focus : Theme.BorderSubtle;
             using (var path = Shapes.Round(rect, radius))
             using (var brush = new SolidBrush(fill))
-            using (var pen = new Pen(border, 1f)) { g.FillPath(brush, path); g.DrawPath(pen, path); }
+            using (var pen = new Pen(border, Focused ? DesignTokens.FocusRingWidth : 1f)) { g.FillPath(brush, path); g.DrawPath(pen, path); }
             float cx = Width / 2f, cy = Height / 2f;
-            using (var pen = new Pen(Theme.Ink, 1.6f * s))
+            using (var pen = new Pen(Theme.TextPrimary, DesignTokens.IconStroke * s))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
                 g.DrawLine(pen, cx, cy - 5.5f * s, cx, cy + 5.5f * s);
@@ -163,7 +169,7 @@ namespace WindowsAIAssistant.Native
         private int dragStartY, dragStartValue;
         private float scale = 1f;
         internal bool Dark;
-        internal Color ThumbColor = Color.FromArgb(205, 217, 211), ThumbHoverColor = Color.FromArgb(150, 172, 160);
+        internal Color ThumbColor = Theme.BorderStrong, ThumbHoverColor = Theme.Focus;
         internal event EventHandler ValueChanged;
 
         internal SlimScrollBar()
@@ -247,7 +253,7 @@ namespace WindowsAIAssistant.Native
             scale = s;
             float w = 6f * s, x = Math.Max(1f * s, Width - w - 3f * s);
             var track = new RectangleF(x, 3f * s, w, Math.Max(4f, Height - 6f * s));
-            Color trackColor = (hover || dragging) ? (Dark ? Color.FromArgb(52, 38, 58, 84) : Color.FromArgb(110, 236, 242, 238)) : Color.FromArgb(0, 0, 0, 0);
+            Color trackColor = (hover || dragging) ? (Dark ? Color.FromArgb(52, 38, 58, 84) : Color.FromArgb(28, Theme.BorderStrong)) : Color.FromArgb(0, 0, 0, 0);
             if (trackColor.A > 0)
             {
                 using (var path = Shapes.Round(track, w / 2f))
@@ -272,7 +278,7 @@ namespace WindowsAIAssistant.Native
         internal RoundedDropDown()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-            TabStop = true; Cursor = Cursors.Hand; BackColor = Theme.White; ForeColor = Theme.Ink; Font = Theme.Normal;
+            TabStop = true; Cursor = Cursors.Hand; BackColor = Theme.Surface1; ForeColor = Theme.TextPrimary; Font = Theme.Normal;
             MouseEnter += delegate { hover = true; Invalidate(); };
             MouseLeave += delegate { hover = false; Invalidate(); };
         }
@@ -303,7 +309,7 @@ namespace WindowsAIAssistant.Native
         {
             if (menu == null || menu.IsDisposed)
             {
-                var strip = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = false, BackColor = Theme.White, Padding = new Padding(4, 4, 4, 4) };
+                var strip = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = false, BackColor = Theme.Surface1, Padding = new Padding(4, 4, 4, 4) };
                 // 不在 Closed 里释放菜单：ToolStripDropDown 收起过程中仍会访问自身句柄，
                 // 此时 Dispose 会触发 ObjectDisposedException（ContextMenuStrip）。菜单由控件统一持有并复用。
                 strip.Closed += delegate { if (!IsDisposed && !Disposing && IsHandleCreated && ReferenceEquals(menu, strip)) { try { Invalidate(); } catch { } } };
@@ -336,7 +342,7 @@ namespace WindowsAIAssistant.Native
                 for (int i = 0; i < items.Count; i++)
                 {
                     int idx = i;
-                    var it = new ToolStripMenuItem(Convert.ToString(items[i])) { Font = Font, ForeColor = Theme.Ink, BackColor = i == selectedIndex ? Theme.Selected : Theme.White, AutoSize = false, Height = 30, Width = Math.Max(160, Width - 8), Padding = new Padding(8, 0, 8, 0) };
+                    var it = new ToolStripMenuItem(Convert.ToString(items[i])) { Font = Font, ForeColor = Theme.TextPrimary, BackColor = i == selectedIndex ? Theme.Selected : Theme.Surface1, AutoSize = false, Height = 30, Width = Math.Max(160, Width - 8), Padding = new Padding(8, 0, 8, 0) };
                     it.Click += delegate { SelectedIndex = idx; };
                     strip.Items.Add(it);
                 }
@@ -382,21 +388,26 @@ namespace WindowsAIAssistant.Native
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Parent != null ? Parent.BackColor : Theme.White);
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Surface1);
             if (Width < 4 || Height < 4) return;
             bool active = Enabled && (hover || Focused || (menu != null && menu.Visible));
-            Color border = !Enabled ? Theme.Border : active ? Theme.Focus : Theme.Border;
-            Color fill = !Enabled ? Theme.Disabled : Theme.White;
-            using (var path = Shapes.Round(new RectangleF(1, 1, Width - 3, Height - 3), 9f))
+            Color border = !Enabled ? Theme.BorderSubtle : active ? Theme.Focus : Theme.BorderStrong;
+            Color fill = !Enabled ? Theme.Disabled : Theme.Surface1;
+            if (Focused && Enabled)
+            {
+                using (var ring = new Pen(Theme.FocusRing, DesignTokens.FocusRingWidth)) using (var rp = Shapes.Round(new RectangleF(0, 0, Width - 1, Height - 1), DesignTokens.RadiusControl + 1f))
+                    g.DrawPath(ring, rp);
+            }
+            using (var path = Shapes.Round(new RectangleF(1, 1, Width - 3, Height - 3), DesignTokens.RadiusControl))
             using (var brush = new SolidBrush(fill))
-            using (var pen = new Pen(border)) { g.FillPath(brush, path); g.DrawPath(pen, path); }
-            Color fg = Enabled ? Theme.Ink : Theme.DisabledText;
+            using (var pen = new Pen(border, Focused ? DesignTokens.FocusRingWidth : 1f)) { g.FillPath(brush, path); g.DrawPath(pen, path); }
+            Color fg = Enabled ? Theme.TextPrimary : Theme.DisabledText;
             string text = selectedIndex >= 0 && selectedIndex < items.Count ? Convert.ToString(items[selectedIndex]) : "";
             TextRenderer.DrawText(g, text, Font, new Rectangle(11, 0, Math.Max(1, Width - 36), Height), fg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             float s = Math.Max(1f, e.Graphics.DpiX / 96f);
             float cx = Width - 16f * s, cy = Height / 2f, arm = 3.4f * s;
-            using (var pen = new Pen(fg, 1.5f * s))
+            using (var pen = new Pen(fg, DesignTokens.IconStroke * s))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
                 g.DrawLines(pen, new[] { new PointF(cx - arm, cy - arm * 0.55f), new PointF(cx, cy + arm * 0.55f), new PointF(cx + arm, cy - arm * 0.55f) });
@@ -416,7 +427,7 @@ namespace WindowsAIAssistant.Native
             using(var g=m.Msg==WmPaint?Graphics.FromHwnd(Handle):Graphics.FromHdc(m.WParam))
             {
                 var rect=new Rectangle(2,2,Math.Max(10,ClientSize.Width-4),Math.Max(10,ClientSize.Height-4));
-                TextRenderer.DrawText(g,Hint,Font,rect,Theme.Muted,BackColor,TextFormatFlags.Top|TextFormatFlags.Left|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g,Hint,Font,rect,Theme.Placeholder,BackColor,TextFormatFlags.Top|TextFormatFlags.Left|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
             }
         }
         protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);Invalidate();}
@@ -425,8 +436,8 @@ namespace WindowsAIAssistant.Native
 
     internal sealed class RoundedFrame:Panel
     {
-        internal Color FillColor=Theme.White, BorderColor=Theme.Border;
-        internal float Radius=13f;
+        internal Color FillColor=Theme.Surface1, BorderColor=Theme.BorderSubtle;
+        internal float Radius=DesignTokens.RadiusCard;
         internal bool Shadow;
         internal RoundedFrame(){Padding=new Padding(6);BackColor=Theme.Background;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);}
         protected override void OnPaintBackground(PaintEventArgs e)

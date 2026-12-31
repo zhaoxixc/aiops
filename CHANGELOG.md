@@ -15,6 +15,18 @@
 - **对话区明确区分用户消息、助手回答、工具步骤、证据卡片、截图与方案卡片（三端同步）**：各类型以独立标签与样式分区呈现；
 - **体检模块可收起为摘要列表并生成「体检摘要卡」（三端同步）**：左侧体检列表可一键收起 / 展开并持久化 `check_collapsed`，模块显示最近一次健康度与问题数；新增 `checks.check_summary_card` / `checks.summarize_checks`、`GET /api/checks/summary`、`/api/desktop/init` 的 `check_summary` 与 `POST /api/checks/{id}/run` 的 `summary_card`，体检完成后以摘要卡展示评分、问题计数与关键发现，完整发现与实测证据默认折叠；
 - **测试**：新增 `tests/features5_test.py`（SSH 进度解析与上传 / 下载 / 取消续传、报告摘要首页与 HTML / PDF 接口、`answer_actions` 与 `/api/open-path`、`/api/checks/summary` 与 `summary_card`、三端静态锚点、C# 5 语法约束与编码检查）。
+### v3.0.58 设计规范增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
+
+在 v3.0.58 基础上落地统一设计规范（Design Tokens、排版密度、组件统一、动效与减弱动态效果、流式布局稳定与统一滚动跟随），三端（原生 / WebView2 / Tk）同步，版本号与原安装包保持不变：
+
+- **统一 Design Tokens（唯一数据源）**：新增 `app/design_tokens.json`（foundation：圆角 4/6/8/10/12/16、间距 4~32、字号 11~28、行高 1.35/1.55/1.65、阅读宽度 920/760/640、动效 150/180/200ms、图标线宽 1.75、焦点环 2px；default / night / eye / ink 四套主题 60 个语义色与阴影）与 `app/design_tokens.py`（加载、对比度校验、Windows 减弱动态效果检测 `SPI_GETCLIENTAREAANIMATION` 与 `ITEXE_REDUCE_MOTION` 覆盖）。Web 新增 `--color-*` / `--radius-*` / `--text-*` / `--motion-*` 等 CSS 变量；Tk `THEMES` 追加 `ui_*` 语义键；原生新增 `windows_native/DesignTokens.cs` 与 `Theme` 的 `SurfaceCanvas` / `Brand` / `Danger` / `Focus` 等 token 属性；旧调色板键与旧 CSS 变量全部保留兼容。
+- **四套主题层级与对比度**：逐项检查层级、边框、禁用态、焦点态可读性；墨水主题保留克制的彩色语义 accent（焦点/信息蓝 `#1f4e79`、危险红 `#992b2b`、警告琥珀 `#7a5200`、成功绿 `#1f5d3a`），避免全靠灰阶导致层次丢失；对比度自动校验 80 项全部通过（正文 ≥ 4.5:1、关键文字 ≥ 7:1、状态/禁用 ≥ 4.5:1、焦点/强边框 ≥ 3:1），主题切换纳入截图对比回归。
+- **排版密度**：正文 13.5px / 行高 1.55；`.md` 最大宽度 920px、段落 760px；代码、命令与日志统一等宽字体（Cascadia Mono / Consolas）；用留白与 surface 1/2 分组，减少粗边框和分隔线。
+- **组件统一**：输入框、按钮、下拉、卡片、徽标、表格、弹窗、滚动条统一圆角（控件 8px / 卡片 12px / 弹窗 16px / 胶囊 999px）与悬停 / 焦点 / 禁用态；主操作品牌绿、次要操作 ghost、破坏性克制红；状态徽标（在线 / 离线 / AI执行中 / 待确认 / 高风险）统一为颜色 + 圆点 + 文字双编码；Web 动态彩色 emoji 替换为内联 SVG 线性图标（1.75px 线宽），Tk `PillButton` 保留旧 `_text` emoji 锚点在绘制时改绘矢量线性图标，原生 `CardList` 徽标改为令牌化胶囊；`ScrollFrame` 改用 `ThinScrollBar` 细条圆角滚动条并固定保留 10px 稳定槽位（与 Web `scrollbar-gutter: stable` 一致，内容不足一屏时不绘制滑块，避免自动隐藏滚动条造成的布局振荡）。
+- **动效与减弱动态效果**：主题切换、页签切换、弹层出现统一 150~200ms 缓动（Web 主题切换采用 180ms 遮罩淡出，页签 `ds-tab-enter`，弹窗 / 菜单 `dsModalIn` / `dsPopIn`；Tk `fade_in_window`；原生 `Motion.FadeIn`）；尊重系统「减弱动态效果」（CSS `prefers-reduced-motion`、Tk / 原生 `SPI_GETCLIENTAREAANIMATION` 与 `ITEXE_REDUCE_MOTION` 覆盖），开启时立即显示且禁用平滑滚动。
+- **流式布局稳定与统一滚动跟随**：Web 新增统一 `bindScrollFollow` / `scrollFollowStick` / `scrollAtBottom` 控制器，SSH 终端屏幕、SSH AI 日志、思考过程、命令日志等页面共用（只在位于底部时自动跟随，用户上滚 / 拖动滚动条后暂停并保持阅读位置，回到底部恢复；`scrollbar-gutter: stable` + `overflow-anchor: none` 防止流式输出抖动）；Tk `ScrollFrame` 与原生 `Feed` 保持 v3.0.52 的底部跟随语义。
+- **测试**：新增 `tests/design_system_test.py`（JSON 校验与对比度自动回归、三端 token 一致性、C# 探针编译运行、Tk 行为探针、Playwright 四主题截图对比与真实计算样式、减弱动态效果、统一滚动跟随 helper 行为、源码 emoji / 禁用字符 / 编码 / C# 5 检查）；`tests/v3042_test.py` ~ `v3058_test.py`、`tests/desktop_test.py`、`tests/ssh_terminal_test.py`、`tests/webview2_test.py`、`tests/features5_test.py` 全部回归通过；已重新生成 `dist\Windows AI助手-Setup-3.0.58.exe`、`dist\Windows AI助手-v1.48-免安装版.zip`、`dist\Windows AI助手-v1.48-快速启动版.zip` 以及桌面版单文件 exe（管理端 / 客户端，均已内置 `app/design_tokens.json`），`tests\exe_test.py` 与 `tests\native_regression.py dialogs / functional` 通过；`dist\data\` 真实数据与历史安装包保持不动。
+
 ### v3.0.58 原生管理端安装版（WinForms + Direct2D / DirectWrite + Python）
 
 `dist\Windows AI助手-Setup-3.0.58.exe` 为最新原生管理端安装包，沿用原安装标识及数据目录，覆盖升级会保留 `data\notes` 中已有笔记与 `data\quick_tools.json` 常用工具；桌面版同步发布 `dist\Windows AI助手-v1.48-免安装版.zip` 与 `dist\Windows AI助手-v1.48-快速启动版.zip`。v3.0.57 安装包、v1.47 zip 等历史产物全部保留。本版本从根因修复主题切换后 AI 诊断与 SSH 终端 AI 执行输出局部颜色错乱问题（桌面版同步版本号 v1.48）：
