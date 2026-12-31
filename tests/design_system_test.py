@@ -4,7 +4,7 @@
 - 单一数据源 app/design_tokens.json：foundation（圆角/间距/字号/行高/宽度/动效/图标/焦点）与四套主题语义色/阴影；
 - 自动对比度回归：正文 >= 4.5:1、关键文字 >= 7:1、状态/禁用 >= 4.5:1、焦点/强边框 >= 3:1；墨水主题保留彩色语义 accent（非纯灰阶）；
 - 三端 token 一致性：JSON <-> Tk ui_* <-> Web CSS 变量 <-> 原生 DesignTokens.cs（含 csc 探针编译运行与减弱动态效果）；
-- Tk 行为探针：PillButton 线性图标替换（保留 _text 旧锚点）、焦点环/禁用 token、TagChip 圆点双编码、
+- Tk 行为探针：PillButton 线性图标替换（保留 _text 旧锚点）、焦点环/禁用 token、TagChip 纯文字胶囊（无前置圆点）、
   ScrollFrame 统一滚动跟随与稳定滚动条槽位（不会因自动隐藏滚动条触发布局振荡）、弹层淡入与减弱动态效果；
 - Web 真实页面 Playwright 探针（隔离数据目录启动 server.py）：四主题截图对比（含墨水主题非全灰阶像素校验）、
   主题切换过渡类 180ms 内清理与减弱动态效果、页签切换 ds-tab-enter、真实计算样式（字号/行高/阅读宽度/等宽字体/
@@ -332,12 +332,30 @@ def main():
         ".bye-logo", "scrollbar-gutter: stable"))
     check("Web CSS 动效与排版锚点：150~200ms 缓动关键帧（页签/弹层/主题遮罩）、减弱动态媒体查询、13.5px/1.55 正文、Cascadia Mono 等宽、阅读宽度上限、稳定滚动条槽位",
           css_static_ok)
+    badge_css_ok = ("font-size: var(--text-sm); font-weight: 600; line-height: 1.35" in web_css
+                    and "padding: 1px 9px; height: auto; min-width: 0" in web_css
+                    and "::before { content: ''; width: 6px; height: 6px; border-radius: 50%" not in web_css
+                    and ".device-tag::before" not in web_css and ".top-state::before" not in web_css)
+    check("Web 状态徽标样式：移除所有徽标 ::before 前置圆点，统一 12px 字号 / 1.35 行高 / 1px 9px 胶囊留白，纯文字胶囊比例协调",
+          badge_css_ok)
+    direct_cs = (ROOT / "windows_native" / "DirectCards.cs").read_text(encoding="utf-8")
+    ops_cs = (ROOT / "windows_native" / "Operations.cs").read_text(encoding="utf-8")
+    ssh_cs = (ROOT / "windows_native" / "SshTerminal.cs").read_text(encoding="utf-8")
+    native_badge_ok = (("FillEllipse(dot" not in direct_cs) and ("d.Card(new RectangleF(br.X + 7" not in direct_cs)
+                       and "internal static string ToneOf(Color c)" in direct_cs and "internal static void BadgeColors" in direct_cs
+                       and "get { return badgeTone.Length > 0 ? Theme.ToneColor(badgeTone) : badgeColor; }" in direct_cs
+                       and "Theme.BadgeColors(c.BadgeTone, c.BadgeColor" in direct_cs
+                       and "Theme.SuccessBg" in ssh_cs and "Theme.SuccessText" in ssh_cs and "Theme.SmallBold" in ssh_cs
+                       and 'state=="在线"?Theme.Green:(state=="执行中"?Theme.InfoText:(state=="已断开"?Theme.Amber:Theme.Red))' in ops_cs)
+    check("原生状态徽标：CardList 移除前置圆点改为纯文字居中胶囊；Card 保存语义角色并在绘制 / 读取时解析当前主题 token（切换主题无需刷新即可变色），SSH「已连接」徽标同步改用成功 token 与加粗字号",
+          native_badge_ok)
     banned_chars = ["\u25B8", "\u25BE", "\u21BB", "\u25CB"]
     banned_word = "\u540c\u4e8b"
-    check_files = ["app/design_tokens.json", "app/design_tokens.py", "app/desktop/theme.py", "web/app.js", "web/index.html",
-                   "web/styles.css", "windows_native/DesignTokens.cs", "windows_native/DirectCards.cs",
-                   "windows_native/NativeVisuals.cs", "windows_native/RoundedMenu.cs", "windows_native/ThemedDialogs.cs",
-                   "tests/design_system_test.py"]
+    check_files = ["app/design_tokens.json", "app/design_tokens.py", "app/desktop/theme.py", "app/desktop/controller.py",
+                   "web/app.js", "web/index.html", "web/styles.css", "windows_native/DesignTokens.cs",
+                   "windows_native/DirectCards.cs", "windows_native/NativeVisuals.cs", "windows_native/RoundedMenu.cs",
+                   "windows_native/ThemedDialogs.cs", "windows_native/Operations.cs", "windows_native/SshTerminal.cs",
+                   "windows_native/RegressionDialogs.cs", "tests/design_system_test.py"]
     bad_chars = []
     enc_bad = []
     for rel in check_files:
@@ -350,14 +368,15 @@ def main():
     check("新增/修改源码与测试均为 UTF-8 无 BOM + LF，且不含禁用字符（U+25B8 / U+25BE / U+21BB / U+25CB）与禁用词",
           not bad_chars and not enc_bad, f"chars={bad_chars} enc={enc_bad}")
     csharp5_bad = []
-    for rel in ("windows_native/DesignTokens.cs", "windows_native/RoundedMenu.cs"):
+    for rel in ("windows_native/DesignTokens.cs", "windows_native/RoundedMenu.cs", "windows_native/DirectCards.cs",
+                "windows_native/Operations.cs", "windows_native/SshTerminal.cs"):
         src = (ROOT / rel).read_text(encoding="utf-8")
         if any(tok in src for tok in ('$"', "?.", "nameof(", "out var", "out _")):
             csharp5_bad.append(rel)
     check("原生 C# 新增/修改代码保持 C# 5 语法（无 $\" 插值 / ?. / nameof / out var / out _）",
           not csharp5_bad, str(csharp5_bad))
 
-    print("== 4. Tk 行为探针：线性图标 / 焦点禁用 / 徽标双编码 / 滚动跟随 / 稳定滚动槽 / 弹层动效 ==")
+    print("== 4. Tk 行为探针：线性图标 / 焦点禁用 / 徽标纯文字胶囊 / 滚动跟随 / 稳定滚动槽 / 弹层动效 ==")
     import tkinter as tk  # noqa: E402
 
     root = tk.Tk()
@@ -394,8 +413,22 @@ def main():
         dot_items = [i for i in chip_on.find_all() if chip_on.type(i) == "oval"]
         plain_items = [i for i in chip_off.find_all() if chip_off.type(i) == "oval"]
         chip_texts = [str(chip_on.itemcget(i, "text")) for i in chip_on.find_all() if chip_on.type(i) == "text"]
-        check("Tk 状态徽标双编码：TagChip(dot=True) 同时绘制圆点与文字（颜色+文字），默认样式保持兼容",
-              len(dot_items) == 1 and len(plain_items) == 0 and "在线" in chip_texts, str(chip_texts))
+        chip_h = int(chip_on.cget("height"))
+        check("Tk 状态徽标纯文字胶囊：TagChip(dot=True) 兼容旧调用但不再绘制前置圆点，颜色 + 文字双编码保留，紧凑内边距使文字与徽标比例协调",
+              len(dot_items) == 0 and len(plain_items) == 0 and "在线" in chip_texts
+              and chip_h == int(chip_off.cget("height")) and 16 <= chip_h <= 24,
+              f"texts={chip_texts} h={chip_h}")
+        tk_theme.apply_theme(root, "night")
+        root.update_idletasks()
+        night_colors = dt.theme_colors("night")
+        chip_night_bg = str(chip_on._bg).lower() == night_colors["success-bg"].lower()
+        chip_night_fg = str(chip_on._fg).lower() == night_colors["success-text"].lower()
+        chip_night_fill = [str(chip_on.itemcget(i, "fill")).lower() for i in chip_on.find_all() if chip_on.type(i) == "polygon"]
+        tk_theme.apply_theme(root, "default")
+        root.update_idletasks()
+        check("Tk 状态徽标切换主题即实时换色：TagChip 在夜间主题下背景 / 文字 / 画布绘制色同步为夜间 success token（无需重建控件）",
+              chip_night_bg and chip_night_fg and night_colors["success-bg"].lower() in chip_night_fill,
+              f"bg={chip_on._bg} fg={chip_on._fg} fill={chip_night_fill[:2]}")
 
         sf = tk_theme.ScrollFrame(root, bg="#ffffff", follow_bottom=True)
         sf.pack(fill="both", expand=True, padx=10, pady=6)
@@ -563,6 +596,7 @@ def main():
                   const pick = (id) => ({
                     text: $(id).textContent.trim(), color: c(id).color, bg: c(id).backgroundColor,
                     border: c(id).borderTopColor, radius: c(id).borderTopLeftRadius,
+                    fontSize: c(id).fontSize, pad: c(id).padding, lineHeight: c(id).lineHeight, boxH: c(id).height,
                     dot: b(id).content, dotW: b(id).width, dotH: b(id).height,
                   });
                   return {
@@ -664,18 +698,24 @@ def main():
                         and parse_rgb(m["ghostColor"]) == hex_to_rgb(colors["text-secondary"])
                         and parse_rgb(m["thBg"]) == hex_to_rgb(colors["surface-2"])
                         and parse_rgb(m["online"]["bg"]) == hex_to_rgb(colors["success-bg"])
+                        and parse_rgb(m["offline"]["bg"]) == hex_to_rgb(colors["danger-bg"])
                         and parse_rgb(m["running"]["bg"]) == hex_to_rgb(colors["info-bg"])
                         and parse_rgb(m["pending"]["bg"]) == hex_to_rgb(colors["warning-bg"])
-                        and parse_rgb(m["risk"]["bg"]) == hex_to_rgb(colors["danger-bg"])):
-                    typo_bad.append((theme, {k: m[k] for k in ("bodyFont", "bodyLine", "mdLine", "mdMax", "pMax", "preFamily", "preRadius", "inputRadius", "primRadius", "primBg", "ghostBg", "online", "running", "pending", "risk", "thBg")}))
-            check("Web 排版与组件统一（四主题实测）：正文 13.5px / 行高 20.925px，.md 最大宽 920px、段落 760px，代码与日志等宽（Cascadia Mono / Consolas），按钮/输入框 8px、徽标胶囊 999px、预格式块 10px，主操作品牌绿 / 次要 ghost / 表格表头 surface-2",
+                        and parse_rgb(m["risk"]["bg"]) == hex_to_rgb(colors["danger-bg"])
+                        and parse_rgb(m["gray"]["bg"]) == hex_to_rgb(colors["neutral-bg"])):
+                    typo_bad.append((theme, {k: m[k] for k in ("bodyFont", "bodyLine", "mdLine", "mdMax", "pMax", "preFamily", "preRadius", "inputRadius", "primRadius", "primBg", "ghostBg", "online", "offline", "running", "pending", "risk", "gray", "thBg")}))
+            check("Web 排版与组件统一（四主题实测）：正文 13.5px / 行高 20.925px，.md 最大宽 920px、段落 760px，代码与日志等宽（Cascadia Mono / Consolas），按钮/输入框 8px、徽标胶囊 999px、预格式块 10px，主操作品牌绿 / 次要 ghost / 表格表头 surface-2；切换主题后在线/离线/AI执行中/待确认/高风险/未分组徽标颜色立即跟随对应 token（无需刷新）",
                   not typo_bad, str(typo_bad[:1]))
             m0 = theme_metrics["default"]
-            badge_ok = all(m0[k]["text"] and m0[k]["dot"] in ('""', "''") and m0[k]["dotW"] == "6px" and m0[k]["dotH"] == "6px"
-                           for k in ("online", "offline", "running")) and m0["pending"]["text"] == "待确认" and m0["risk"]["text"] == "高风险"
-            check("Web 状态徽标颜色+文字双编码：在线/离线/AI执行中 同时有 6px 圆点（::before）与文字标签，待确认 / 高风险带文字且颜色语义区分；线性图标统一 1.75px 线宽、无填充",
+            badge_ok = (all(m0[k]["text"] and m0[k]["dot"] == "none" and m0[k]["fontSize"] == "12px" and m0[k]["pad"] == "1px 9px"
+                            and abs(float(m0[k]["lineHeight"].replace("px", "")) - 16.2) < 0.3
+                            and 19.0 <= float(m0[k]["boxH"].replace("px", "")) <= 22.0
+                            for k in ("online", "offline", "running"))
+                        and m0["pending"]["text"] == "待确认" and m0["risk"]["text"] == "高风险"
+                        and m0["pending"]["fontSize"] == "12px" and m0["risk"]["fontSize"] == "12px")
+            check("Web 状态徽标纯文字胶囊：在线/离线/AI执行中 不再绘制 ::before 圆点，统一 12px 字号与胶囊留白比例（文字与徽标更协调），靠颜色 + 文字语义区分；线性图标统一 1.75px 线宽、无填充",
                   badge_ok and m0["iconStroke"] == "1.75px" and m0["iconFill"] == "none" and m0["iconCap"] == "round",
-                  f"badge={[(k, m0[k]['dot'], m0[k]['dotW'], m0[k]['text']) for k in ('online', 'offline', 'running')]} icon={m0['iconStroke']}/{m0['iconFill']}/{m0['iconCap']}")
+                  f"badge={[(k, m0[k]['dot'], m0[k]['fontSize'], m0[k]['pad'], m0[k]['boxH'], m0[k]['text']) for k in ('online', 'offline', 'running')]} icon={m0['iconStroke']}/{m0['iconFill']}/{m0['iconCap']}")
 
             # 减弱动态效果：主题切换不加过渡遮罩，页签切换不加入场动画
             page.emulate_media(reduced_motion="reduce")

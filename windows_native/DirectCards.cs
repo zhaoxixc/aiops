@@ -79,6 +79,7 @@ namespace WindowsAIAssistant.Native
         internal static Color InfoBorder { get { return current.Tokens.InfoBorder; } }
         internal static Color NeutralBg { get { return current.Tokens.NeutralBg; } }
         internal static Color NeutralText { get { return current.Tokens.NeutralText; } }
+        internal static Color NeutralBorder { get { return current.Tokens.NeutralBorder; } }
         internal static Color Placeholder { get { return current.Tokens.Placeholder; } }
         internal static Color Overlay { get { return current.Tokens.Overlay; } }
         internal static Color FocusRing { get { return current.Tokens.FocusRing; } }
@@ -89,6 +90,36 @@ namespace WindowsAIAssistant.Native
             return Color.FromArgb((int)Math.Round(a.A + (b.A - a.A) * k), (int)Math.Round(a.R + (b.R - a.R) * k),
                 (int)Math.Round(a.G + (b.G - a.G) * k), (int)Math.Round(a.B + (b.B - a.B) * k));
         }
+        // v3.0.58 修订：状态徽标按语义角色取色（绘制时解析当前主题 token），切换主题无需刷新即可同步变色
+        internal static string ToneOf(Color c)
+        {
+            int v = c.ToArgb();
+            if (v == Green.ToArgb()) return "success";
+            if (v == Amber.ToArgb()) return "warning";
+            if (v == Red.ToArgb()) return "danger";
+            if (v == InfoText.ToArgb() || v == Info.ToArgb() || v == Color.FromArgb(37, 99, 235).ToArgb()) return "info";
+            if (v == Muted.ToArgb() || v == NeutralText.ToArgb()) return "neutral";
+            return "";
+        }
+        internal static Color ToneColor(string tone)
+        {
+            if (tone == "success") return SuccessText;
+            if (tone == "warning") return WarningText;
+            if (tone == "danger") return DangerText;
+            if (tone == "info") return InfoText;
+            if (tone == "neutral") return NeutralText;
+            return Green;
+        }
+        internal static void BadgeColors(string tone, Color fallback, out Color fg, out Color bg, out Color border)
+        {
+            if (tone == "success") { fg = SuccessText; bg = SuccessBg; border = SuccessBorder; return; }
+            if (tone == "warning") { fg = WarningText; bg = WarningBg; border = WarningBorder; return; }
+            if (tone == "danger") { fg = DangerText; bg = DangerBg; border = DangerBorder; return; }
+            if (tone == "info") { fg = InfoText; bg = InfoBg; border = InfoBorder; return; }
+            if (tone == "neutral") { fg = NeutralText; bg = NeutralBg; border = NeutralBorder; return; }
+            fg = fallback; bg = Mix(fallback, Surface1, .88f); border = Mix(fallback, Surface1, .58f);
+        }
+        internal static readonly Font SmallBold = new Font("Microsoft YaHei UI", 8.25F, FontStyle.Bold);
         internal static readonly Font Normal = new Font("Microsoft YaHei UI", 9.25F), Bold = new Font("Microsoft YaHei UI", 9.25F, FontStyle.Bold), Small = new Font("Microsoft YaHei UI", 8.25F);
         internal static readonly Font Heading = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold);
 
@@ -521,7 +552,15 @@ namespace WindowsAIAssistant.Native
     internal sealed class Card
     {
         internal string Id, Title, Subtitle, Detail, Badge;
-        internal Color BadgeColor = Theme.Green;
+        private Color badgeColor = Theme.Green;
+        private string badgeTone = "success";
+        // v3.0.58 修订：BadgeColor 保存语义角色，读取时按当前主题解析 token，主题切换后无需重建列表即可变色
+        internal Color BadgeColor
+        {
+            get { return badgeTone.Length > 0 ? Theme.ToneColor(badgeTone) : badgeColor; }
+            set { badgeColor = value; badgeTone = Theme.ToneOf(value); }
+        }
+        internal string BadgeTone { get { return badgeTone; } }
         internal Card(string id, string title, string subtitle = "", string detail = "", string badge = "") { Id = id; Title = title; Subtitle = subtitle; Detail = detail; Badge = badge; }
     }
 
@@ -648,6 +687,21 @@ namespace WindowsAIAssistant.Native
             if (!canvas.Render(e.Graphics, ClientSize, DrawDirect)) DrawFallback(e.Graphics);
         }
         private RectangleF CardBounds(int index) { float pad = 5 * scale; return new RectangleF(pad, index * rowHeight - scroll.Value + pad, Math.Max(2, ContentWidth - 2 * pad - 1), rowHeight - 2 * pad); }
+        // v3.0.58 修订：按字符类别估算徽标文字宽度（CJK / 数字 / 符号），胶囊宽度贴合文字避免过宽或过窄
+        private static float BadgeTextWidth(string text)
+        {
+            float w = 0f;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch >= 0x2E80) w += 12f;
+                else if (ch == ' ') w += 3.5f;
+                else if (ch == '·' || ch == '.' || ch == ',' || ch == ':' || ch == ';' || ch == '!') w += 5f;
+                else if (ch >= '0' && ch <= '9') w += 7f;
+                else w += 6.5f;
+            }
+            return w;
+        }
         private void DrawDirect(DirectCanvas d)
         {
             d.Clear(BackColor);
@@ -666,15 +720,16 @@ namespace WindowsAIAssistant.Native
                 }
                 float left = r.X + (MultiSelect ? 30 * scale : 9 * scale);
                 float right = r.Right - 9 * scale;
-                float badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width * .48f, (c.Badge.Length * 12 + 26) * scale);
+                float badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width * .48f, (BadgeTextWidth(c.Badge) + 18f) * scale);
                 d.Text(c.Title, new RectangleF(left, r.Y + 7 * scale, Math.Max(10, right - left - badgeWidth), 20 * scale), 13 * scale, true, Theme.TextPrimary);
                 if (!String.IsNullOrEmpty(c.Badge))
                 {
-                    // v3.0.58：状态徽标统一为令牌化胶囊（浅底 + 圆点 + 文字双编码，不只靠颜色）
+                    // v3.0.58 修订：状态徽标为纯文字胶囊（不再绘制前置圆点），按当前主题语义色实时取色并居中排版
+                    Color bfg, bbg, bborder;
+                    Theme.BadgeColors(c.BadgeTone, c.BadgeColor, out bfg, out bbg, out bborder);
                     RectangleF br = new RectangleF(r.Right - badgeWidth - 3 * scale, r.Y + 8 * scale, badgeWidth, 19 * scale);
-                    d.Card(br, 9.5f * scale, Theme.Mix(c.BadgeColor, Theme.Surface1, .88f), Theme.Mix(c.BadgeColor, Theme.Surface1, .58f));
-                    d.Card(new RectangleF(br.X + 7 * scale, br.Y + 7.5f * scale, 4.5f * scale, 4.5f * scale), 2.25f * scale, c.BadgeColor, c.BadgeColor);
-                    d.Text(c.Badge, new RectangleF(br.X + 14 * scale, br.Y, Math.Max(4, br.Width - 17 * scale), br.Height), 10.5f * scale, false, c.BadgeColor);
+                    d.Card(br, 9.5f * scale, bbg, bborder);
+                    d.Text(c.Badge, new RectangleF(br.X + 2 * scale, br.Y, Math.Max(4, br.Width - 4 * scale), br.Height), 11.5f * scale, true, bfg, true);
                 }
                 d.Text(c.Subtitle, new RectangleF(left, r.Y + 28 * scale, Math.Max(10, right - left), 18 * scale), 11.5f * scale, false, Theme.TextMuted);
                 if (!Compact) d.Text(c.Detail, new RectangleF(left, r.Y + 45 * scale, Math.Max(10, right - left), 18 * scale), 11 * scale, false, Theme.Muted);
@@ -697,16 +752,18 @@ namespace WindowsAIAssistant.Native
                     Shapes.Card(g, box, 4.5f * scale, inMulti ? Theme.Green : Theme.White, inMulti ? Theme.Green : Color.FromArgb(190, 205, 198));
                     if (inMulti) TextRenderer.DrawText(g, "✓", Theme.Small, box, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                 }
-                int badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width / 2, (c.Badge.Length * 12 + 26));
+                int badgeWidth = String.IsNullOrEmpty(c.Badge) ? 0 : Math.Min(r.Width / 2, (int)Math.Ceiling(BadgeTextWidth(c.Badge) + 18f));
                 int textX = r.X + (int)Math.Round(offset * scale);
                 int lineWidth = Math.Max(1, r.Right - textX - 8);
                 TextRenderer.DrawText(g, c.Title, Theme.Bold, new Rectangle(textX, r.Y + 6, Math.Max(1, lineWidth - badgeWidth), 20), Theme.TextPrimary, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 if (!String.IsNullOrEmpty(c.Badge))
                 {
+                    Color bfg, bbg, bborder;
+                    Theme.BadgeColors(c.BadgeTone, c.BadgeColor, out bfg, out bbg, out bborder);
                     Rectangle pill = new Rectangle(r.Right - badgeWidth - 3, r.Y + 7, badgeWidth, 20);
-                    Shapes.Card(g, pill, 10f * scale, Theme.Mix(c.BadgeColor, Theme.Surface1, .88f), Theme.Mix(c.BadgeColor, Theme.Surface1, .58f));
-                    using (var dot = new SolidBrush(c.BadgeColor)) g.FillEllipse(dot, pill.X + 7, pill.Y + 7.5f, 4.5f, 4.5f);
-                    TextRenderer.DrawText(g, c.Badge, Theme.Small, new Rectangle(pill.X + 14, pill.Y, Math.Max(4, pill.Width - 17), pill.Height), c.BadgeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    Shapes.Card(g, pill, 10f * scale, bbg, bborder);
+                    TextRenderer.DrawText(g, c.Badge, Theme.SmallBold, new Rectangle(pill.X + 2, pill.Y, Math.Max(4, pill.Width - 4), pill.Height), bfg,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
                 }
                 TextRenderer.DrawText(g, c.Subtitle ?? "", Theme.Small, new Rectangle(textX, r.Y + 27, lineWidth, 18), Theme.TextMuted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 if (!Compact) TextRenderer.DrawText(g, c.Detail ?? "", Theme.Small, new Rectangle(textX, r.Y + 44, lineWidth, 18), Theme.TextMuted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);

@@ -668,7 +668,7 @@
     if (showLocal) {
       html +=
         '<div class="device-card' + (activeId === 'local' ? ' active' : '') + '" data-device="local" title="本机自助：排查和修复当前这台电脑">' +
-          '<div class="device-row"><span class="dot green"></span><strong>本机自助</strong><span class="device-tag">当前本机</span></div>' +
+          '<div class="device-row"><span class="dot green"></span><strong>本机自助</strong><span class="device-tag online">当前本机</span></div>' +
           '<div class="device-host">' + esc(local.hostname) + '</div>' +
           '<div class="device-meta">' + esc(local.os) + ' · ' + (local.elevated ? '管理员' : '标准用户') + '</div>' +
         '</div>';

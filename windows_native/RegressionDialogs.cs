@@ -1307,6 +1307,34 @@ namespace WindowsAIAssistant.Native
                         probeForm.Close(); probeForm.Dispose();
                     }
                 }
+                // v3.0.58 修订：状态徽标按语义角色取当前主题 token，切换主题无需刷新（重建列表）即可跟随换色
+                using (var badgeForm = new Form())
+                {
+                    badgeForm.ShowInTaskbar = false; badgeForm.FormBorderStyle = FormBorderStyle.None;
+                    badgeForm.StartPosition = FormStartPosition.Manual; badgeForm.Location = new Point(-4000, -4000);
+                    badgeForm.Size = new Size(200, 100); badgeForm.Opacity = 0.01;
+                    badgeForm.Show();
+                    var badgeOk = new Card("b1", "在线设备", "", "", "在线") { BadgeColor = Theme.Green };
+                    var badgeWarn = new Card("b2", "已断开设备", "", "", "已断开") { BadgeColor = Theme.Amber };
+                    var badgeErr = new Card("b3", "离线设备", "", "", "离线") { BadgeColor = Theme.Red };
+                    var badgeInfo = new Card("b4", "执行中", "", "", "执行中") { BadgeColor = Color.FromArgb(37, 99, 235) };
+                    var badgeMuted = new Card("b5", "已跳过", "", "", "已跳过") { BadgeColor = Theme.Muted };
+                    string[] badgeThemes = new string[] { "default", "night", "eye", "ink", "default", "night" };
+                    for (int ti = 0; ti < badgeThemes.Length; ti++)
+                    {
+                        Theme.Apply(badgeForm, badgeThemes[ti]);
+                        Application.DoEvents();
+                        Require(badgeOk.BadgeColor.ToArgb() == Theme.SuccessText.ToArgb() && badgeOk.BadgeTone == "success"
+                            && badgeWarn.BadgeColor.ToArgb() == Theme.WarningText.ToArgb() && badgeWarn.BadgeTone == "warning"
+                            && badgeErr.BadgeColor.ToArgb() == Theme.DangerText.ToArgb() && badgeErr.BadgeTone == "danger"
+                            && badgeInfo.BadgeColor.ToArgb() == Theme.InfoText.ToArgb() && badgeInfo.BadgeTone == "info"
+                            && badgeMuted.BadgeColor.ToArgb() == Theme.NeutralText.ToArgb() && badgeMuted.BadgeTone == "neutral",
+                            "状态徽标未随主题实时换色（" + badgeThemes[ti] + "）: "
+                            + badgeOk.BadgeColor + "/" + Theme.SuccessText + " " + badgeWarn.BadgeColor + "/" + Theme.WarningText
+                            + " " + badgeErr.BadgeColor + "/" + Theme.DangerText + " " + badgeInfo.BadgeColor + "/" + Theme.InfoText);
+                    }
+                    badgeForm.Close();
+                }
                 ApplyTheme("eye", false);
                 await Task.Delay(140);
                 Require(Theme.Current == "eye" && (themeButton.Text ?? "") == "主题：护眼" && root.BackColor.ToArgb() == Color.FromArgb(233, 226, 207).ToArgb(),

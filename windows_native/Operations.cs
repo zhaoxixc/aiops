@@ -64,7 +64,7 @@ namespace WindowsAIAssistant.Native
             {
                 if ((filter!="all" && J.Str(d,"group_id")!=filter) || !MatchDevice(d,query)) continue;
                 string state=DeviceState(d), detail=(J.Str(d,"group_name").Length>0 ? "分组："+J.Str(d,"group_name")+" · " : "")+DeviceCodeHint(d); if(detail.Trim().Length==0) detail=J.Str(d,"os");
-                list.Add(new Card(J.Str(d,"id"),J.Str(d,"name"),J.Str(d,"host")+":"+J.Str(d,"port"),detail,state) { BadgeColor = state=="在线"?Theme.Green:state=="执行中"?Theme.Green:Theme.Amber });
+                list.Add(new Card(J.Str(d,"id"),J.Str(d,"name"),J.Str(d,"host")+":"+J.Str(d,"port"),detail,state) { BadgeColor = state=="在线"?Theme.Green:(state=="执行中"?Theme.InfoText:(state=="已断开"?Theme.Amber:Theme.Red)) });
             }
             deviceList.SetCards(list,activeId); deviceCount.Text="诊断设备  ·  "+(query.Trim().Length>0||filter!="all"?"匹配 ":"")+list.Count+" 台";
             if(leftStack!=null){leftStack.SuspendLayout();leftStack.RowStyles[4].Height=Math.Min(220,Math.Max(84,list.Count*77+5));leftStack.RowStyles[5].Height=devices.Count>0?34:0;leftStack.ResumeLayout(true);}
@@ -155,7 +155,7 @@ namespace WindowsAIAssistant.Native
             {
                 if(filter!="全部"&&J.Str(m,"category")!=filter)continue;
                 string id=J.Str(m,"id"),badge="";string subtitle=J.Str(m,"desc");Color badgeColor=Theme.Green;
-                if(checksRunning.Contains(id))badge="检测中…";
+                if(checksRunning.Contains(id)){badge="检测中…";badgeColor=Theme.InfoText;}
                 else
                 {
                     Dictionary<string,object> last;

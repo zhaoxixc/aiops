@@ -1533,11 +1533,11 @@ class ControllerApp:
         row1 = tk.Frame(inner, bg=bg)
         row1.pack(fill="x")
         # 状态徽标与分组标签先按右侧布局占位：分组紧挨在「在线」等状态前面，始终可见且不被长系统名截断
-        tk.Label(row1, text=tag, bg=tag_bg, fg=tag_fg, font=F(7.5, "bold"), padx=6, pady=1).pack(side="right")
+        tk.Label(row1, text=tag, bg=tag_bg, fg=tag_fg, font=F(8.2, "bold"), padx=7, pady=2).pack(side="right")
         if group_name:
             gname = group_name if len(group_name) <= 12 else group_name[:11] + "…"
             tk.Label(row1, text=f"分组：{gname}", bg=C["green_bg"], fg=C["green_text"],
-                     font=F(7.2, "bold"), padx=6, pady=1).pack(side="right", padx=(0, 5))
+                     font=F(7.8, "bold"), padx=7, pady=2).pack(side="right", padx=(0, 5))
         tk.Label(row1, text="●", bg=bg, fg=dot, font=F(9)).pack(side="left")
         tk.Label(row1, text=title, bg=bg, fg=C["text"], font=F(10, "bold"), anchor="w").pack(side="left", padx=(4, 0))
         tk.Label(inner, text=host, bg=bg, fg=C["text2"], font=F(9), anchor="w").pack(fill="x", pady=(2, 0))
@@ -1934,7 +1934,7 @@ class ControllerApp:
         self.top_left_box = left_box
         self._top_host_font = tkfont.Font(root=root, font=F(10, "bold"))
         self._top_os_font = tkfont.Font(root=root, font=F(8))
-        self._top_state_font = tkfont.Font(root=root, font=F(7.8, "bold"))
+        self._top_state_font = tkfont.Font(root=root, font=F(8.2, "bold"))
         self._top_model_font = tkfont.Font(root=root, font=F(8.5))
         self._top_host_text = "本机"
         self._top_os_text = ""
@@ -1950,7 +1950,7 @@ class ControllerApp:
         self.top_host.pack(side="left")
         # 远程设备状态徽标（在线/执行中/离线/已断开/配对码已变更）：异常状态时显示，点击可重连
         self.top_state = tk.Label(left_box, text="", bg=C["green_bg"], fg=C["green_text"],
-                                  font=F(7.8, "bold"), padx=7, pady=2, bd=0, highlightthickness=0, cursor="hand2")
+                                  font=F(8.2, "bold"), padx=8, pady=2, bd=0, highlightthickness=0, cursor="hand2")
         self.top_state.bind("<Button-1>", lambda _e: self._reconnect_active())
         self.top_os = tk.Label(left_box, text="", bg=C["panel"], fg=C["muted"], font=F(8),
                                bd=0, padx=0, pady=0, highlightthickness=0)
@@ -2741,8 +2741,8 @@ class ControllerApp:
         inner.pack(fill="x", padx=9, pady=5)
         type_tag = tk.Label(inner, text="方案卡片", bg=C["proposal_bg"], fg=C["amber_text"], font=F(7.4, "bold"))
         type_tag.pack(side="left", padx=(0, 5))
-        badge = tk.Label(inner, text="待确认", bg=C["proposal_tag_bg"], fg=C["proposal_tag_fg"], font=F(8.0, "bold"),
-                         padx=7, pady=2, bd=0, highlightthickness=0)
+        badge = tk.Label(inner, text="待确认", bg=C["proposal_tag_bg"], fg=C["proposal_tag_fg"], font=F(8.2, "bold"),
+                         padx=8, pady=2, bd=0, highlightthickness=0)
         badge.pack(side="left")
         txt = tk.Label(inner, text="已生成修改方案 · " + title, bg=C["proposal_bg"], fg=C["text"],
                        font=F(8.8, "bold"), anchor="w", justify="left")
@@ -3987,7 +3987,7 @@ class ControllerApp:
             dot_w = max(12, int(self.top_dot.winfo_reqwidth()))
             state_on = bool(getattr(self, "_top_state_show", False)) and bool(self._top_state_text)
             state_text = self._top_state_text if state_on else ""
-            state_w = (self._top_state_font.measure(state_text) + 14) if state_text else 0
+            state_w = (self._top_state_font.measure(state_text) + 16) if state_text else 0
             state_gap = 7 if state_text else 0
             host_full = str(self._top_host_text or "")
             os_full = str(self._top_os_text or "")
@@ -5426,7 +5426,7 @@ class ControllerApp:
         badge_txt = "执行中" if running else "待确认"
         badge_bg = C["blue_bg"] if running else C["amber_bg"]
         badge_fg = C["blue_text"] if running else C["amber_text"]
-        tk.Label(head, text=badge_txt, bg=badge_bg, fg=badge_fg, font=F(8, "bold"), padx=8, pady=2).pack(side="right", padx=(6, 0))
+        tk.Label(head, text=badge_txt, bg=badge_bg, fg=badge_fg, font=F(8.2, "bold"), padx=9, pady=2).pack(side="right", padx=(6, 0))
         remote_fix = f.get("device_id") not in (None, "", "local")
         if remote_fix:
             tk.Label(inner, text=f"执行目标：远程电脑 · {f.get('device_name') or f.get('device_id')}",
@@ -5655,7 +5655,7 @@ class ControllerApp:
         t = f.get("finished_at") or f.get("approved_at") or f.get("created_at") or ""
         tk.Label(head, text=("✓ 已选 · " if selected else "") + fmt_time(t), bg=bg,
                  fg=C["green_text"] if selected else C["muted"], font=F(8.5)).pack(side="left")
-        tk.Label(head, text=badge, bg=bbg, fg=bfg, font=F(8, "bold"), padx=8, pady=2).pack(side="right")
+        tk.Label(head, text=badge, bg=bbg, fg=bfg, font=F(8.2, "bold"), padx=9, pady=2).pack(side="right")
         tk.Label(inner, text=f.get("title") or "", bg=bg, fg=C["text"], font=F(9.8, "bold"), anchor="w",
                  justify="left", wraplength=272).pack(fill="x", pady=(4, 0))
         remote_fix = f.get("device_id") not in (None, "", "local")

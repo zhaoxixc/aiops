@@ -1422,7 +1422,7 @@ class TagChip(tk.Canvas):
     """圆角状态标签（如「管理员 / 标准用户」），与管理端卡片上的圆角徽标一致。"""
 
     def __init__(self, parent, text="", *, bg=None, fg=None, border="",
-                 font=None, radius=10, padx=10, pady=4, dot=False):
+                 font=None, radius=10, padx=9, pady=2, dot=False):
         if bg is None:
             bg = C.get("ui_success_bg", C["green_bg"])
         if fg is None:
@@ -1435,26 +1435,20 @@ class TagChip(tk.Canvas):
         self._radius = float(radius)
         self._padx = int(padx)
         self._pady = int(pady)
-        self._dot = bool(dot)
+        # v3.0.58 修订：状态徽标不再绘制文字前置圆点（颜色 + 文字双编码保留）
+        self._dot = False
         self._text = str(text)
         self._draw()
 
     def _draw(self):
         tf = tkfont.Font(root=self, font=self._font_spec)
-        dot_w = 11 if self._dot else 0
-        w = max(8, tf.measure(self._text) + self._padx * 2 + dot_w)
+        w = max(8, tf.measure(self._text) + self._padx * 2)
         h = max(8, tf.metrics("linespace") + self._pady * 2)
         self.configure(width=w, height=h)
         self.delete("all")
         round_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=self._bg,
                    outline=self._border or self._bg, width=1 if self._border else 0)
-        if self._dot:
-            cx, cy = self._padx + 3, h / 2 + 1
-            self.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, fill=self._fg, outline=self._fg)
-            self.create_text(self._padx + dot_w, h / 2 + 1, text=self._text, anchor="w",
-                             fill=self._fg, font=self._font_spec)
-        else:
-            self.create_text(w / 2, h / 2 + 1, text=self._text, fill=self._fg, font=self._font_spec)
+        self.create_text(w / 2, h / 2 + 1, text=self._text, fill=self._fg, font=self._font_spec)
 
     def set_state(self, text=None, *, bg=None, fg=None, border=None):
         if text is not None:

@@ -590,14 +590,14 @@ namespace WindowsAIAssistant.Native
                 if (r.Connected)
                 {
                     string badge = "已连接";
-                    Size badgeSize = TextRenderer.MeasureText(badge, Theme.Small, new Size(200, 20), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                    int badgeW = badgeSize.Width + 14;
-                    RectangleF pill = new RectangleF(card.Right - 10f * s - badgeW, y + 6f * s, badgeW, 18f * s);
-                    using (var path = Shapes.Round(pill, 9f * s))
-                    using (var br = new SolidBrush(Theme.Selected))
-                    using (var pen = new Pen(Theme.Border, 1f))
+                    Size badgeSize = TextRenderer.MeasureText(badge, Theme.SmallBold, new Size(200, 20), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                    int badgeW = badgeSize.Width + 18;
+                    RectangleF pill = new RectangleF(card.Right - 10f * s - badgeW, y + 6f * s, badgeW, 19f * s);
+                    using (var path = Shapes.Round(pill, 9.5f * s))
+                    using (var br = new SolidBrush(Theme.SuccessBg))
+                    using (var pen = new Pen(Theme.SuccessBorder, 1f))
                     { g.FillPath(br, path); g.DrawPath(pen, path); }
-                    TextRenderer.DrawText(g, badge, Theme.Small, new Rectangle((int)pill.X, (int)pill.Y, (int)pill.Width, (int)pill.Height), Theme.Green,
+                    TextRenderer.DrawText(g, badge, Theme.SmallBold, new Rectangle((int)pill.X, (int)pill.Y, (int)pill.Width, (int)pill.Height), Theme.SuccessText,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
                     tw = Math.Max(20, card.Width - 20f * s - badgeW - 6f * s);
                 }
