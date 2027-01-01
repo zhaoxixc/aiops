@@ -967,7 +967,11 @@ namespace WindowsAIAssistant.Native
             Require(sideToggle.SelectedStyle && sideToggle.AccessibleName == "展开主机栏" && !hostList.Visible && sshView.Width > viewW0 + 100,
                 "SSH 主机栏收起异常: btn=" + sideToggle.AccessibleName + " listVisible=" + hostList.Visible + " viewW=" + viewW0 + "->" + sshView.Width);
             if (sshStatusNarrow && sshStatus.Width < 50)
-                Require(sshStatus.Width >= 50, "SSH 主机栏收起后工具栏状态文字仍被挤压: " + sshStatus.Width);
+                Require(sshStatus.Width >= 50, "SSH 主机栏收起后工具栏状态文字仍被挤压: " + sshStatus.Width
+                    + " bounds=" + sshStatus.Bounds + " toolbar=" + (sshStatus.Parent == null ? -1 : sshStatus.Parent.Width)
+                    + " right=" + (sshStatus.Parent == null || sshStatus.Parent.Parent == null ? -1 : sshStatus.Parent.Parent.Width)
+                    + " body=" + (sshBody == null ? -1 : sshBody.Width) + " panel=" + (sshPanel == null ? -1 : sshPanel.Width)
+                    + " view=" + sshView.Width + " viewW0=" + viewW0 + " client=" + ClientSize);
             sideToggle.PerformClick();
             await Task.Delay(220);
             Require(!sideToggle.SelectedStyle && sideToggle.AccessibleName == "收起主机栏" && hostList.Visible && Math.Abs(sshView.Width - viewW0) <= 4,
