@@ -88,6 +88,18 @@ namespace WindowsAIAssistant.Native
             return Descendants(form).OfType<Button>().Single(b => b.Text == title);
         }
 
+        // 校验弹窗最底部按钮与窗口底边之间的留白，避免固定高度过大在按钮下方出现大片空白。
+        private static void RequireDialogButtonBottomGap(Form form, int maxGap, string label)
+        {
+            var buttons = Descendants(form).OfType<Button>().Where(b => b.Visible && b.Height > 0).ToList();
+            Require(buttons.Count > 0, label + "缺少可见操作按钮");
+            int buttonBottom = buttons.Max(b => form.PointToClient(b.PointToScreen(new Point(0, b.Height))).Y);
+            int gap = form.ClientSize.Height - buttonBottom;
+            Require(gap >= 0 && gap <= maxGap, label + "按钮下方留白过多: gap=" + gap + " client=" + form.ClientSize.Height);
+            int tallest = buttons.Max(b => b.Height);
+            Require(tallest >= 34 && tallest <= 40, label + "按钮高度异常: " + tallest);
+        }
+
         private static async Task<Form> WaitDialog(string title)
         {
             Form dialog = null;
@@ -339,6 +351,17 @@ namespace WindowsAIAssistant.Native
                 await Until(() => File.Exists(rootNote) && titleLabel.Text.EndsWith("根笔记.md"), 8000);
                 Require(File.Exists(rootNote), "空白处右键新建默认 .md 笔记失败");
                 await Until(() => tree.RowTexts().Any(t => t == "根笔记.md"), 6000);
+
+                // v3.0.58 增补：编辑标签弹窗高度按内容收紧，去掉按钮下方多余空白
+                Task tagsClose = ClosePopup("编辑标签", "取消", Path.Combine(directory, "notes-edit-tags.png"), delegate(Form f)
+                {
+                    Require(f.ClientSize.Height <= 200, "编辑标签弹窗高度未按内容收紧: " + f.ClientSize.Height);
+                    RequireDialogButtonBottomGap(f, 24, "编辑标签弹窗");
+                    FindDialogButton(f, "确定"); FindDialogButton(f, "取消");
+                });
+                Observe(notesController.EditTagsAsync());
+                await tagsClose;
+                await Task.Delay(150);
 
                 // 粘贴图片：NotesRich 富文本图片往返 + 剪贴板图片粘贴（在新建的根笔记上验证，剪贴板可用时）
                 string pngUri;
@@ -689,6 +712,29 @@ namespace WindowsAIAssistant.Native
                 Require(SaveNotesFromShortcut(), "目录重命名后 Ctrl+S 未触发");
                 await Until(() => !dirtyLabel.Text.Contains("未保存"), 8000);
                 Require(File.ReadAllText(movedNote, Encoding.UTF8).Contains("dir-rename"), "目录重命名后当前笔记保存路径未同步");
+
+                // v3.0.58 增补：有未保存修改时切换 / 新建笔记弹出「未保存的修改」确认窗，按内容收紧高度、按钮下方不留大片空白
+                editor.Select(editor.TextLength, 0);
+                editor.SelectedText = "unsaved-guard";
+                await Task.Delay(220);
+                Require(dirtyLabel.Text.Contains("未保存"), "编辑笔记后未显示未保存状态: " + dirtyLabel.Text);
+                Task unsavedClose = ClosePopup("未保存的修改", "取消", Path.Combine(directory, "notes-unsaved.png"), delegate(Form f)
+                {
+                    Require(f.ClientSize.Height <= 140, "未保存修改确认弹窗高度未按内容收紧: " + f.ClientSize.Height);
+                    RoundedFrame card = Descendants(f).OfType<RoundedFrame>().FirstOrDefault();
+                    Require(card != null && card.Height <= 68, "未保存修改确认弹窗内容卡片仍然空旷: " + (card == null ? -1 : card.Height));
+                    RequireDialogButtonBottomGap(f, 14, "未保存修改确认弹窗");
+                    FindDialogButton(f, "保存"); FindDialogButton(f, "不保存"); FindDialogButton(f, "取消");
+                    Require(Descendants(f).OfType<Label>().Any(l => (l.Text ?? "").Contains("当前笔记有未保存的修改，是否先保存？")), "未保存修改确认弹窗缺少提示文案");
+                });
+                Require(tree.TriggerMenuForTest(-1, "新建笔记"), "空白右键菜单缺少「新建笔记」动作");
+                await unsavedClose;
+                await Task.Delay(220);
+                Require(dirtyLabel.Text.Contains("未保存"), "取消未保存确认后当前笔记应保持未保存状态: " + dirtyLabel.Text);
+                Require(!Application.OpenForms.Cast<Form>().Any(f => f.Text == "新建笔记" && f.Visible), "取消未保存确认后仍弹出了新建笔记输入框");
+                Require(SaveNotesFromShortcut(), "取消未保存确认后 Ctrl+S 未触发");
+                await Until(() => !dirtyLabel.Text.Contains("未保存"), 8000);
+                Require(File.ReadAllText(movedNote, Encoding.UTF8).Contains("unsaved-guard"), "取消未保存确认后保存未保留未保存内容");
 
                 // 笔记右键 → 删除笔记
                 await Until(() => tree.RowTexts().Any(t => t == "回归改名.txt"), 6000);
@@ -1634,6 +1680,7 @@ namespace WindowsAIAssistant.Native
                 RequireThemed(f);
                 Require(Descendants(f).OfType<OptionView>().Count() == 2 && Descendants(f).OfType<OptionView>().All(v => !v.HasTile), "获取客户端选项卡片数量异常或仍带绿色「客/脚」图标块");
                 FindDialogButton(f, "保存客户端 EXE"); FindDialogButton(f, "协助脚本 ZIP"); FindDialogButton(f, "关闭");
+                RequireDialogButtonBottomGap(f, 24, "获取客户端弹窗");
             });
             log("PASS 获取客户端弹窗：统一圆角选项卡片，移除绿色「客/脚」图标块并优化说明");
             await ExerciseDialog("导出报告", () => OpenReport(), "取消", Path.Combine(directory, "report.png"), delegate(Form f)
@@ -1644,6 +1691,7 @@ namespace WindowsAIAssistant.Native
                 Require(Descendants(f).OfType<TextBox>().Any(t => t.AccessibleName == "报告统计摘要"), "导出报告弹窗缺少按设备统计摘要");
                 FindDialogButton(f, "导出当前会话"); FindDialogButton(f, "导出当前设备"); FindDialogButton(f, "导出全部设备"); FindDialogButton(f, "清理当前设备记录"); FindDialogButton(f, "清理累计报告记录"); FindDialogButton(f, "取消");
                 Require(Descendants(f).OfType<Label>().Any(l => (l.Text ?? "").Contains("本次诊断")), "导出报告弹窗缺少当前会话（本次诊断）说明");
+                RequireDialogButtonBottomGap(f, 24, "导出报告弹窗");
             });
             log("PASS 导出报告弹窗：统一圆角选项卡片、时间范围筛选、按设备统计摘要与按设备/时间清理入口");
             log("PASS 导出报告当前会话（v3.0.49）：新增「导出当前会话（本次诊断）」选项卡片，保留当前设备 / 全部设备与清理入口");

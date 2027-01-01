@@ -85,3 +85,13 @@
 - 既有回归：`v3038_test.py` ~ `v3058_test.py`、`design_system_test.py`、`tools_test.py`、`optimization_test.py`、`features5_test.py`、`desktop_test.py`、`ssh_terminal_test.py`、`round2_test.py`、`remote_test.py`（PowerShell 协助端经 v3 加密协议端到端）全部通过。
 - 产物：重建 `dist\Windows AI助手-管理端.exe`、`dist\Windows AI助手-客户端.exe`、`dist\Windows AI助手-v1.48-免安装版.zip`、`dist\Windows AI助手-v1.48-快速启动版.zip`、`dist\Windows AI助手-Setup-3.0.58.exe`、`dist\Windows AI助手-Setup-2.0.2.exe`、`dist\原生管理端`、`dist\WebView2管理端`，并生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`；`dist\data` 与历史安装包保持不动。
 - 版本号保持原生 v3.0.58 / 桌面版 v1.48。
+
+---
+
+## 弹窗底部留白修复（v3.0.58 未升版本）
+
+- 修复原生管理端「未保存的修改」确认弹窗（笔记切换 / 新建前提示）高度 194 大于内容所需 134 导致按钮下方约 60px 大片空白、且按钮行高 36 不足以容纳 36px 按钮（含 4px 顶部间距）的问题：按「上内边距 14 + 卡片 64 + 间距 8 + 按钮行 40 + 下内边距 8 = 134」精确设置窗口高度与行高。
+- 同步排查其余 `SurfaceDialog` 弹窗的固定高度与内容行高，收紧存在多余底部留白的弹窗：「编辑标签」218 → 192、「获取客户端」320 → 314、「导出报告」590 → 580；其余弹窗（使用帮助 / 关于 / 运行数据维护 / 远程审计日志 / 模型设置 / 连接其他电脑 / Prompt / 设备分组 / SSH 设置与主机管理 / 修改方案 / 版本历史 / 回收站 / 图片预览等）行高与窗口高度已一致或使用百分比行自适应。
+- 「导出报告」弹窗顶部说明文字超出单行宽度被截断的问题同步修复（缩短为单行可完整显示的文案）。
+- `windows_native/RegressionDialogs.cs` 新增 `RequireDialogButtonBottomGap` 校验辅助：「未保存的修改」「编辑标签」「获取客户端」「导出报告」四个弹窗新增按钮底部留白 / 按钮高度与窗口高度断言（`notes-unsaved.png`、`notes-edit-tags.png` 等预览图已重新生成）；原生 dialogs 回归通过。
+- 已重建 `dist\原生管理端\Windows AI助手-管理端.exe` 与 `dist\Windows AI助手-Setup-3.0.58.exe`，并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`；版本号保持原生 v3.0.58 / 桌面版 v1.48。

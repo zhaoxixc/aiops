@@ -1422,7 +1422,8 @@ namespace WindowsAIAssistant.Native
                 }
                 string initial = String.Join(", ", currentTags.ToArray());
                 string value = null;
-                using (var dialog = owner.SurfaceDialog("编辑标签", 480, 218, 170))
+                // 高度按内容精确计算：上内边距 14 + 说明行 24 + 输入卡片 92 + 按钮行 46 + 下内边距 16 = 192
+                using (var dialog = owner.SurfaceDialog("编辑标签", 480, 192, 170))
                 {
                     var layout = Stack(24, 92, 46);
                     Place(layout, 0, DialogHero("签", "编辑标签", "多个标签用逗号或顿号分隔（最多 12 个，每个不超过 20 字）"));
@@ -1521,10 +1522,12 @@ namespace WindowsAIAssistant.Native
             private async Task<bool> ConfirmUnsavedAsync()
             {
                 if (!dirty || String.IsNullOrEmpty(currentPath)) return true;
-                using (var dlg = owner.SurfaceDialog("未保存的修改", 460, 194, 160))
+                // 高度按内容精确计算：上内边距 14 + 卡片 64 + 间距 8 + 按钮行 40 + 下内边距 8 = 134，
+                // 避免固定高度过大导致按钮下方出现大片空白，且按钮行高 40 可完整容纳 36px 按钮（含 4px 顶部间距）。
+                using (var dlg = owner.SurfaceDialog("未保存的修改", 460, 134, 120))
                 {
                     dlg.Padding = new Padding(20, 14, 20, 8);
-                    var layout = Stack(68, 8, 36);
+                    var layout = Stack(64, 8, 40);
                     var text = new Label
                     {
                         Text = "当前笔记有未保存的修改，是否先保存？", Dock = DockStyle.Fill, Font = Theme.Normal,

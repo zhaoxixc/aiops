@@ -1238,7 +1238,8 @@ namespace WindowsAIAssistant.Native
 
         private void OpenDownloads()
         {
-            using (var dlg = SurfaceDialog("获取客户端", 660, 320))
+            // 高度按内容精确计算：上内边距 14 + 行高合计 284 + 下内边距 16 = 314
+            using (var dlg = SurfaceDialog("获取客户端", 660, 314))
             {
                 var layout = Stack(20, 92, 12, 92, 24, 44);
                 var hero = DialogHero("下", "获取客户端", "把独立客户端或备用脚本发给需要协助的电脑，对方无需安装 Python");
@@ -1352,13 +1353,15 @@ namespace WindowsAIAssistant.Native
 
         private void OpenReport()
         {
-            using (var dlg = SurfaceDialog("导出报告", 700, 590))
+            // 高度按内容精确计算：上内边距 14 + 行高合计 550 + 下内边距 16 = 580
+            using (var dlg = SurfaceDialog("导出报告", 700, 580))
             {
                 reportFormatChoice = "md";
                 string current = ActiveDevice == null ? "本机" : J.Str(ActiveDevice, "name");
                 string currentShort = current.Length > 14 ? current.Substring(0, 13) + "…" : current;
                 var layout = Stack(20, 38, 38, 84, 6, 86, 6, 86, 6, 86, 6, 40, 6, 42);
-                var hero = DialogHero("导", "导出报告", "选择格式、时间范围与导出范围，生成排障报告（首页含诊断摘要：设备信息、主要问题、处理结果、证据索引、时间轴）；支持 Markdown（.md）/ HTML（.html）/ PDF（.pdf）");
+                // 说明文字控制在单行宽度内，避免在 700px 弹窗中被截断（诊断摘要与三种格式说明见下方控件与注释）
+                var hero = DialogHero("导", "导出报告", "选择导出格式、时间范围与范围，生成含「诊断摘要」首页的排障报告（Markdown / HTML / PDF）");
                 Place(layout, 0, hero);
 
                 // v3.0.58 增补：导出格式选择（Markdown / HTML / PDF 均含诊断摘要首页）
