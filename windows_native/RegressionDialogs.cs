@@ -386,6 +386,10 @@ namespace WindowsAIAssistant.Native
                     string back = NotesRich.SerializeRtf(probe.Rtf);
                     Require(back.Contains("<img src=\"data:image/png;base64,") && back.Contains("图片"), "NotesRich 富文本图片往返失败");
                 }
+                // v3.0.58：RichTextBox 重新输出时省略 \ansicpg 头，英文系统 Runner 上 \'xx 仍为 CP936 字节，必须按 GBK 解码而不是系统默认代码页
+                string noHeaderGbk = "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fnil\\fcharset0 Microsoft YaHei UI;}}\\viewkind4\\uc1\\pard\\f0\\fs21 \\'b5\\'da\\'d2\\'bb\\'d0\\'d0\\par}";
+                string noHeaderBack = NotesRich.SerializeRtf(noHeaderGbk);
+                Require(noHeaderBack.Contains("<p>第一行</p>"), "NotesRich 缺少 ansicpg 头的 GBK 字节解码异常: " + noHeaderBack);
                 bool imagePasted = false;
                 for (int attempt = 0; attempt < 6 && !imagePasted; attempt++)
                 {

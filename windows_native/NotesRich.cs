@@ -733,17 +733,33 @@ namespace WindowsAIAssistant.Native
             private readonly List<Color?> colors = new List<Color?>();
             private readonly Dictionary<int, bool> codeFonts = new Dictionary<int, bool>();
             private RtfState st = new RtfState();
-            // v3.0.40：WinForms RichTextBox 加载自定义 RTF 后重新输出时会省略 \ansicpg 头，但 \'xx 仍是系统 ANSI 字节（中文系统为 CP936），默认按系统代码页解码
+            // v3.0.40：WinForms RichTextBox 加载自定义 RTF 后重新输出时会省略 \ansicpg 头，但 \'xx 仍是系统 ANSI 字节（中文系统为 CP936）
+            // v3.0.58：文档初始 RTF 头固定为 \ansicpg936，RichTextBox 省略 \ansicpg 头时仍按 CP936 输出 \'xx；
+            // 在英文系统（例如 GitHub 英文 Runner，Encoding.Default=CP1252）上不能按系统默认代码页解码，否则中文会变成乱码。
             private Encoding enc = Encoding.Default;
+            private bool encExplicit;
             private int skipFallback, uc = 1;
+            private static readonly Encoding StrictGbk = CreateStrictGbk();
+
+            private static Encoding CreateStrictGbk()
+            {
+                try { return Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback); }
+                catch (Exception) { return null; }
+            }
 
             internal RtfReader(string rtf) { this.rtf = rtf ?? ""; }
 
             private void FlushHex()
             {
                 if (hexBytes.Count == 0) return;
-                buf.Append(enc.GetString(hexBytes.ToArray()));
+                byte[] data = hexBytes.ToArray();
                 hexBytes.Clear();
+                if (!encExplicit && StrictGbk != null)
+                {
+                    try { buf.Append(StrictGbk.GetString(data)); return; }
+                    catch (DecoderFallbackException) { }
+                }
+                buf.Append(encExplicit ? enc.GetString(data) : Encoding.Default.GetString(data));
             }
 
             private void FlushText()
@@ -835,13 +851,14 @@ namespace WindowsAIAssistant.Native
             private void ReadHeader()
             {
                 Match m = Regex.Match(rtf, @"\\ansicpg(\d+)");
+                encExplicit = false;
                 if (m.Success)
                 {
                     int cp;
                     if (Int32.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out cp))
                     {
-                        try { enc = Encoding.GetEncoding(cp); }
-                        catch (Exception) { enc = Encoding.Default; }
+                        try { enc = Encoding.GetEncoding(cp); encExplicit = true; }
+                        catch (Exception) { enc = Encoding.Default; encExplicit = false; }
                     }
                 }
                 int fi = rtf.IndexOf("{\\fonttbl", StringComparison.OrdinalIgnoreCase);
