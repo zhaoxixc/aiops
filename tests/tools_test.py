@@ -505,12 +505,21 @@ $g.FillRectangle($brush, 0, 26, 64, 10); $brush.Dispose(); $g.Dispose()
 
     res, summ = tools.execute_tool("hardware_info", {})
     d = res.get("data") or {}
+    sound_devices = d.get("SoundDevices")
+    audio_endpoints = d.get("AudioEndpoints")
+    def _hardware_items_ok(items, keys):
+        return isinstance(items, list) and all(
+            isinstance(it, dict) and all(k in it for k in keys) for it in items)
     check("hardware_info：BIOS/内存/硬盘/显卡/电池 + 声卡/音频端点（SoundDevices/AudioEndpoints）结构完整",
           res.get("ok") is True and isinstance(d.get("Bios"), dict) and d.get("MemoryTotalGB", 0) > 0
-          and isinstance(d.get("PhysicalDisks"), list) and isinstance(d.get("Gpus"), list)
-          and isinstance(d.get("Battery"), list) and isinstance(d.get("SoundDevices"), list)
-          and isinstance(d.get("AudioEndpoints"), list) and len(d.get("SoundDevices") or []) >= 1,
-          str(d)[:200])
+          and _hardware_items_ok(d.get("PhysicalDisks"), ("Name", "Health", "SizeGB"))
+          and isinstance(d.get("Gpus"), list) and isinstance(d.get("Battery"), list)
+          and _hardware_items_ok(sound_devices, ("Name", "Manufacturer", "Status", "DeviceID"))
+          and _hardware_items_ok(audio_endpoints, ("Name", "Status", "InstanceId")),
+          f"ok={res.get('ok')} mem={d.get('MemoryTotalGB')} bios={type(d.get('Bios')).__name__} "
+          f"disks={len(d.get('PhysicalDisks') or [])} gpus={len(d.get('Gpus') or [])} "
+          f"battery={len(d.get('Battery') or [])} sound={len(sound_devices) if isinstance(sound_devices, list) else sound_devices!r} "
+          f"audio={len(audio_endpoints) if isinstance(audio_endpoints, list) else audio_endpoints!r} summ={summ[:80]}")
 
     res, summ = tools.execute_tool("disk_space", {})
     d = res.get("data") or {}

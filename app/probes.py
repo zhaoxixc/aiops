@@ -1351,6 +1351,12 @@ try {
 } catch {}
 $memTotal = 0.0
 if ($mem.Count -gt 0) { $memTotal = [math]::Round((($mem | Measure-Object -Property CapacityGB -Sum).Sum), 1) }
+if ($memTotal -le 0) {
+  try {
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cs -and $cs.TotalPhysicalMemory) { $memTotal = [math]::Round([double]$cs.TotalPhysicalMemory / 1GB, 1) }
+  } catch {}
+}
 $biosObj = $null
 if ($bios) { $biosObj = [pscustomobject]@{ Manufacturer = [string]$bios.Manufacturer; Version = [string]$bios.SMBIOSBIOSVersion; ReleaseDate = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { '' } } }
 $boardObj = $null
