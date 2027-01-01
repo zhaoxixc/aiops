@@ -332,11 +332,16 @@ def main():
               f"{r_alias.get('Path')} vs {alias_expected}")
         res_img, summ_img = tools.execute_tool("read_image", {"path": str(img_path)})
         img_res_list = res_img.get("images") or []
+        img_res_path = str(img_res_list[0].get("path") or "") if img_res_list else ""
+        try:
+            same_img_path = bool(img_res_path) and os.path.samefile(img_res_path, img_path)
+        except OSError:
+            same_img_path = os.path.normcase(os.path.abspath(img_res_path)) == os.path.normcase(os.path.abspath(str(img_path)))
         check("工具分发：read_image 返回图片（data_url + 本地路径）与「读取图片」摘要",
               res_img.get("ok") is True and len(img_res_list) == 1
               and img_res_list[0].get("data_url", "").startswith("data:image/png;base64,")
-              and img_res_list[0].get("path") == str(img_path) and img_res_list[0].get("source") == "file"
-              and "读取图片" in summ_img, summ_img)
+              and same_img_path and img_res_list[0].get("source") == "file"
+              and "读取图片" in summ_img, f"{summ_img} path={img_res_path!r} expected={str(img_path)!r}")
         llm_view = tools.result_for_llm(res_img)
         check("result_for_llm：工具结果文本不包含图片 Base64，仅标记 attached_images 数量",
               "data:image" not in llm_view and '"images"' not in llm_view and "attached_images" in llm_view,
