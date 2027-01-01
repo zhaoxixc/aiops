@@ -1099,7 +1099,7 @@ namespace WindowsAIAssistant.Native
             Require(Descendants(dialog).OfType<RoundedFrame>().Count() >= 1, dialog.Text + " 未使用统一圆角卡片");
         }
 
-        // v3.0.44：主界面「常用工具」页签（内嵌视图）+ 四套主题（默认 / 黑夜主机 / 护眼 / 墨水）切换与偏好持久化
+        // v3.0.44：主界面「常用工具」页签（内嵌视图）+ 四套主题（默认 / 黑夜主题 / 护眼 / 墨水）切换与偏好持久化
         private async Task VerifyQuickTools(string directory, Action<string> log)
         {
             try
@@ -1234,12 +1234,26 @@ namespace WindowsAIAssistant.Native
                 string dayRtf = Rtf.Wrap(Rtf.UserMessage("主题适配测试"));
                 ApplyTheme("night", false);
                 await Task.Delay(160);
-                Require(Theme.Current == "night" && (themeButton.Text ?? "") == "主题：黑夜主机", "黑夜主机主题切换失败: " + themeButton.Text);
-                Require(root.BackColor.ToArgb() == Color.FromArgb(15, 20, 25).ToArgb(), "黑夜主机主题主界面背景未换色: " + root.BackColor);
+                Require(Theme.Current == "night" && (themeButton.Text ?? "") == "主题：黑夜主题", "黑夜主题切换失败: " + themeButton.Text);
+                Require(root.BackColor.ToArgb() == Color.FromArgb(15, 20, 25).ToArgb(), "黑夜主题主界面背景未换色: " + root.BackColor);
                 Require(toolsPanel.BackColor.ToArgb() == Theme.Background.ToArgb(), "常用工具面板背景未跟随主题: " + toolsPanel.BackColor);
                 QuickToolTile nightTile = toolsController.TilesForTest().FirstOrDefault();
                 Require(nightTile != null && nightTile.BackColor.ToArgb() == Theme.Background.ToArgb() && toolsController.EmptyCardForTest != null,
-                    "常用工具卡片未跟随黑夜主机主题换色");
+                    "常用工具卡片未跟随黑夜主题换色");
+                // v3.0.58：黑夜主题下右侧方案详情文字 / 底色跟随当前主题 token（修复黑字暗底不可读）
+                Require(fixDetail.BackColor.ToArgb() == Theme.Surface1.ToArgb() && fixDetail.ForeColor.ToArgb() == Theme.TextPrimary.ToArgb()
+                    && fixDetail.ForeColor.GetBrightness() > 0.5f && fixDetail.BackColor.GetBrightness() < 0.2f,
+                    "黑夜主题下右侧方案详情文字不可读（未跟随主题 token）: fg=" + fixDetail.ForeColor + " bg=" + fixDetail.BackColor);
+                RenderFixDetail(); await Task.Delay(60);
+                Require(fixDetail.BackColor.ToArgb() == Theme.Surface1.ToArgb() && fixDetail.ForeColor.ToArgb() == Theme.TextPrimary.ToArgb()
+                    && fixDetail.ForeColor.GetBrightness() > 0.5f && fixDetail.BackColor.GetBrightness() < 0.2f,
+                    "黑夜主题下重绘方案详情后文字颜色被重置: fg=" + fixDetail.ForeColor + " bg=" + fixDetail.BackColor);
+                RoundedFrame searchShell = opsSearch == null ? null : opsSearch.Parent as RoundedFrame;
+                Color searchFill = searchShell == null ? Color.Empty : searchShell.FillColor;
+                Require(opsFilterBar != null && searchShell != null
+                    && searchFill.ToArgb() == Theme.White.ToArgb()
+                    && opsStatusFilter is RoundedDropDown && opsStatusFilter.BackColor.ToArgb() == Theme.Surface1.ToArgb(),
+                    "黑夜主题下操作记录筛选栏未跟随主题换色");
                 // v3.0.57：黑夜主题下会话 RTF 颜色表（用户气泡 / 正文 / 代码块）适配 + 已有会话切换主题时按语义槽位映射替换颜色表
                 string darkRtf = Rtf.Wrap(Rtf.UserMessage("主题适配测试"));
                 Require(darkRtf.Contains(@"\highlight4") && darkRtf.Contains(@"\red23\green51\blue31") && darkRtf.Contains(@"\red230\green237\blue243"),
@@ -1347,6 +1361,10 @@ namespace WindowsAIAssistant.Native
                 await Task.Delay(140);
                 Require(Theme.Current == "default" && (themeButton.Text ?? "") == "主题：默认" && root.BackColor.ToArgb() == Color.FromArgb(245, 248, 246).ToArgb(),
                     "默认主题恢复失败: " + themeButton.Text + " " + root.BackColor);
+                Require(fixDetail.BackColor.ToArgb() == Theme.Surface1.ToArgb()
+                    && (fixDetail.ForeColor.ToArgb() == Theme.TextPrimary.ToArgb() || fixDetail.ForeColor.ToArgb() == Theme.Ink.ToArgb())
+                    && fixDetail.ForeColor.GetBrightness() < 0.4f,
+                    "恢复默认主题后方案详情文字颜色未还原: fg=" + fixDetail.ForeColor + " bg=" + fixDetail.BackColor);
                 ApplyTheme("night", true);
                 Dictionary<string, object> uiState = null;
                 for (int i = 0; i < 25; i++)
@@ -1373,7 +1391,7 @@ namespace WindowsAIAssistant.Native
                 chatTab.PerformClick();
                 await Until(() => chatPanel.Visible && toolsPanel != null && !toolsPanel.Visible, 6000);
                 Require(chatPanel.Visible && !toolsPanel.Visible && !((RoundedButton)toolsTop).SelectedStyle, "切回对话后常用工具面板未隐藏或「常用工具」按钮选中态异常");
-                log("PASS 常用工具与主题（v3.0.44）：主界面内嵌常用工具页签（笔记右侧），可添加 CMD 命令（control 打开控制面板）、上传/拖拽文件并显示原图标，卡片可打开 / 删除；顶栏主题按钮位于模型按钮左侧，默认 / 黑夜主机 / 护眼 / 墨水四套主题实时换色并持久化到 ui_state.json");
+                log("PASS 常用工具与主题（v3.0.44）：主界面内嵌常用工具页签（笔记右侧），可添加 CMD 命令（control 打开控制面板）、上传/拖拽文件并显示原图标，卡片可打开 / 删除；顶栏主题按钮位于模型按钮左侧，默认 / 黑夜主题 / 护眼 / 墨水四套主题实时换色并持久化到 ui_state.json");
                 log("PASS 常用工具卡片与表单优化（v3.0.45）：空状态卡片铺满展示区域、类型下拉为圆角自绘控件、卡片为圆角正方形（仅图标与名称）、右键菜单支持打开 / 编辑 / 删除，编辑可修改名称 / 目标 / 类型并即时刷新卡片");
                 log("PASS 常用工具说明文字精简（v3.0.47）：移除页面顶部说明段、空状态提示、目标字段长示例与表单底部 CMD 示例，添加 / 编辑表单标签统一为简洁的 名称（可选）/ 类型 / 目标，编辑弹窗去除重复说明头并收紧间距");
             }
@@ -1706,10 +1724,15 @@ namespace WindowsAIAssistant.Native
             Require(rightButton != null && rightPanel.Visible && !Descendants(rightPanel).OfType<Button>().Any(b => b.Text == "×"), "右栏关闭按钮仍存在或默认状态异常");
             Require(clearHistoryButton != null && clearHistoryButton.Text == "清空记录" && !clearHistoryButton.Enabled, "操作记录清空按钮异常");
             showOps = false; RenderFixes(); await Task.Delay(150);
-            Require(emptyFixView.Visible, "待确认空状态未显示");
+            Require(emptyFixView.Visible && !emptyFixView.ShowingOps, "待确认空状态未显示");
             CaptureRootPanel(Path.Combine(directory, "right-empty-fixes.png"));
             showOps = true; RenderFixes(); await Task.Delay(150);
-            Require(emptyFixView.Visible && emptyFixView.ShowingOps, "操作记录空状态未显示");
+            // v3.0.58：操作记录空态保留搜索框与状态下拉（不再被 EmptyFixView 整块覆盖）
+            Require(!emptyFixView.Visible && opsFilterBar != null && opsFilterBar.Visible && fixList.Visible
+                && opsSearch != null && opsSearch.Visible && opsStatusFilter != null && opsStatusFilter.Visible,
+                "操作记录空状态应保留筛选栏与列表空态，而非空状态覆盖层");
+            Require(opsSearch.Parent is RoundedFrame && opsStatusFilter is RoundedDropDown && opsFilterBar.Height >= 30,
+                "操作记录筛选栏缺少圆角输入壳 / 圆角状态下拉或高度不足: h=" + (opsFilterBar == null ? -1 : opsFilterBar.Height));
             CaptureRootPanel(Path.Combine(directory, "right-empty-ops.png"));
             Require(opsMenu != null && opsDeleteItem != null && fixList.ContextMenuStrip == opsMenu && fixList.MultiSelect, "操作记录右键菜单或多选模式未启用");
             using (var probe = new CardList { MultiSelect = true, Size = new Size(300, 260) })
@@ -1745,8 +1768,18 @@ namespace WindowsAIAssistant.Native
                 Require(fixList.Items.Count == 1 && fixList.Items[0].Id == "op-demo-1", "操作记录搜索筛选异常");
                 opsSearch.Text = ""; opsStatusFilter.SelectedIndex = 2; RenderFixes(); await Task.Delay(60);
                 Require(fixList.Items.Count == 1 && fixList.Items[0].Id == "op-demo-3", "操作记录状态筛选异常");
+                // v3.0.58：筛选无匹配记录时整个筛选行（搜索框 + 状态下拉）保持可见可操作
+                opsStatusFilter.SelectedIndex = 4; RenderFixes(); await Task.Delay(80);
+                Require(fixList.Items.Count == 0 && opsFilterBar.Visible && opsSearch.Visible && opsStatusFilter.Visible
+                    && fixList.Visible && !emptyFixView.Visible && !fixDetail.Visible
+                    && fixList.EmptyText == "没有符合条件的操作记录",
+                    "操作记录筛选无匹配时筛选行不应消失或被空状态覆盖: bar=" + (opsFilterBar == null ? "null" : opsFilterBar.Visible.ToString())
+                    + " search=" + (opsSearch == null ? "null" : opsSearch.Visible.ToString())
+                    + " filter=" + (opsStatusFilter == null ? "null" : opsStatusFilter.Visible.ToString())
+                    + " empty=" + (fixList.EmptyText ?? "") + " emptyFixVisible=" + emptyFixView.Visible);
+                CaptureRootPanel(Path.Combine(directory, "right-ops-no-match.png"));
                 opsStatusFilter.SelectedIndex = 0; RenderFixes(); await Task.Delay(60);
-                Require(fixList.Items.Count == 3, "操作记录筛选复位异常");
+                Require(fixList.Items.Count == 3 && fixDetail.Visible, "操作记录筛选复位异常");
                 fixList.SelectId("op-demo-1"); RenderFixDetail(); await Task.Delay(80);
                 Task detailClose = ClosePopup("修改方案 · 重启音频服务", "关闭", Path.Combine(directory, "fix-detail.png"), delegate(Form f)
                 {
@@ -1755,6 +1788,18 @@ namespace WindowsAIAssistant.Native
                     Require(Descendants(f).OfType<RichTextBox>().Any(), "完整方案窗口缺少方案正文");
                 });
                 ShowFixDetail(); await detailClose;
+                // v3.0.58：黑夜主题下完整方案弹窗正文使用主题前景 / 背景 token，保持可读
+                ApplyTheme("night", false); await Task.Delay(120);
+                Task detailNightClose = ClosePopup("修改方案 · 重启音频服务", "关闭", Path.Combine(directory, "fix-detail-night.png"), delegate(Form f)
+                {
+                    RequireThemed(f);
+                    RichTextBox box = Descendants(f).OfType<RichTextBox>().FirstOrDefault();
+                    Require(box != null && box.BackColor.ToArgb() == Theme.Surface1.ToArgb() && box.ForeColor.ToArgb() == Theme.TextPrimary.ToArgb()
+                        && box.ForeColor.GetBrightness() > 0.5f && box.BackColor.GetBrightness() < 0.2f,
+                        "黑夜主题下完整方案弹窗文字不可读: fg=" + (box == null ? Color.Empty : box.ForeColor) + " bg=" + (box == null ? Color.Empty : box.BackColor));
+                });
+                ShowFixDetail(); await detailNightClose;
+                ApplyTheme("default", false); await Task.Delay(120);
                 string exportPath = Path.Combine(directory, "fix-detail-export.md");
                 ExportFixDetail(sampleOps[0], exportPath);
                 string exported = File.ReadAllText(exportPath, Encoding.UTF8);

@@ -262,6 +262,8 @@ def main():
                 expect(page.locator("#maintenanceModal")).to_be_visible()
                 expect(page.locator("#maintenanceModal .modal.maint-modal")).to_be_visible()
                 expect(page.locator("#maintStats .maint-stat")).to_have_count(7, timeout=15000)
+                # v3.0.58 设计规范：弹窗入场动效 180ms（dsModalIn scale .985 -> 1），等待动效结束再量取几何尺寸
+                page.wait_for_timeout(280)
                 mt_geo = page.evaluate("""() => {
                     const modal = document.querySelector('#maintenanceModal .modal');
                     const mr = modal.getBoundingClientRect();
@@ -673,7 +675,8 @@ def main():
                 assert page.locator("#sshTermMenu .ssh-ctx-ico").count() == 8, "终端右键菜单缺少线性图标"
                 assert page.locator("#sshTermMenu button").nth(4).is_enabled(), "已连接时右键菜单「上传文件到主机…」应可用"
                 assert page.locator("#sshTermMenu button").nth(5).is_enabled(), "已连接时右键菜单「从主机下载文件…」应可用"
-                assert page.locator("#sshTermMenu").evaluate("el => getComputedStyle(el).borderRadius") == "13px", "终端右键菜单未应用圆角卡片样式"
+                # v3.0.58 设计规范：菜单圆角统一使用 --radius-card（12px）
+                assert page.locator("#sshTermMenu").evaluate("el => getComputedStyle(el).borderRadius") in ("12px", "13px"), "终端右键菜单未应用圆角卡片样式"
                 assert page.locator("#sshTermMenu button").nth(0).is_enabled(), "右键菜单「复制选中」在存在选区时应可用"
                 page.keyboard.press("Escape")
                 expect(page.locator("#sshTermMenu")).to_be_hidden()
@@ -946,7 +949,7 @@ def main():
                         uses: btns.map(b => { const u = b.querySelector('use'); return u ? u.getAttribute('href') : ''; })
                     };
                 }""")
-                assert menu_style["radius"] == "13px" and menu_style["icons"] == 2, menu_style
+                assert menu_style["radius"] in ("12px", "13px") and menu_style["icons"] == 2, menu_style
                 assert menu_style["labels"] == ["添加主机", "新建分组"], menu_style
                 assert menu_style["uses"] == ["#i-plus", "#i-folder-plus"], menu_style
                 page.locator("#sshHostMenu button", has_text="新建分组").click()
@@ -1539,7 +1542,7 @@ def main():
                 }""")
                 assert theme_geo["themeRight"] <= theme_geo["modelLeft"] + 1 and theme_geo["sameRow"], theme_geo
                 bg_expect = {"night": "#0f1419", "eye": "#e9e2cf", "ink": "#f1f1f1", "default": "#f3f4f6"}
-                label_expect = {"night": "黑夜主机", "eye": "护眼", "ink": "墨水", "default": "默认"}
+                label_expect = {"night": "黑夜主题", "eye": "护眼", "ink": "墨水", "default": "默认"}
                 for theme_name in ("night", "eye", "ink", "default"):
                     page.locator("#btnTheme").click()
                     expect(page.locator("#themeMenu")).to_be_visible()
@@ -1563,7 +1566,7 @@ def main():
                         back_color = page.evaluate("getComputedStyle(document.getElementById('inkProbe')).color")
                         assert back_color == "rgb(192, 57, 43)", back_color
                 assert wait_for(lambda: api(page, "/api/ui-state").get("theme") == "default", 10), "主题恢复默认未写入 ui_state"
-                print("PASS Web 主题（v3.0.44）：顶栏模型按钮左侧主题按钮；默认 / 黑夜主机 / 护眼 / 墨水四套主题切换主界面与弹窗配色并写入 ui_state；墨水主题下笔记彩色文字与背景强制黑白，切回默认恢复原色")
+                print("PASS Web 主题（v3.0.44）：顶栏模型按钮左侧主题按钮；默认 / 黑夜主题 / 护眼 / 墨水四套主题切换主界面与弹窗配色并写入 ui_state；墨水主题下笔记彩色文字与背景强制黑白，切回默认恢复原色")
 
                 page.locator("#btnQuickTools").click()
                 expect(page.locator("#panelTools")).to_be_visible()
@@ -1593,7 +1596,8 @@ def main():
                     const cs = getComputedStyle(c);
                     return { radius: parseFloat(cs.borderTopLeftRadius), kids: Array.from(c.children).map(x => x.className || x.tagName) };
                 }""")
-                assert card_style["radius"] >= 14 and card_style["kids"] == ["tool-icon", "tool-name"], card_style
+                # v3.0.58 设计规范：卡片圆角统一为 --radius-card（12px）
+                assert card_style["radius"] >= 12 and card_style["kids"] == ["tool-icon", "tool-name"], card_style
                 assert page.locator("#toolsGrid .tool-card .tool-del, #toolsGrid .tool-card .tool-target, #toolsGrid .tool-card .tool-kind").count() == 0
                 page.locator("#toolsGrid .tool-card").click()
                 expect(page.locator("#toast")).to_contain_text("已打开：控制面板", timeout=5000)

@@ -46,7 +46,7 @@ TOKENS: dict = _load_document()
 FOUNDATION: dict = TOKENS.get("foundation") or {}
 THEME_DATA: dict = TOKENS.get("themes") or {}
 THEME_NAMES: tuple[str, ...] = tuple(THEME_DATA.keys()) or ("default", "night", "eye", "ink")
-THEME_LABELS = {"default": "默认", "night": "黑夜主机", "eye": "护眼", "ink": "墨水"}
+THEME_LABELS = {"default": "默认", "night": "黑夜主题", "eye": "护眼", "ink": "墨水"}
 COLOR_TOKENS: tuple[str, ...] = tuple((THEME_DATA.get("default", {}).get("color") or {}).keys())
 
 RADIUS: dict = FOUNDATION.get("radius") or {}

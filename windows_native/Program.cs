@@ -68,7 +68,7 @@ namespace WindowsAIAssistant.Native
         private readonly TextBox input = new HintTextBox { Hint = "问点什么… 支持 Ctrl+V 粘贴图片或文件（Enter 发送，Shift+Enter 换行）", Multiline = true, ScrollBars = ScrollBars.None, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, AccessibleName = "输入问题", Font = new Font("Microsoft YaHei UI", 10.5F), BackColor = Color.White, ForeColor = Theme.Ink };
         private readonly TextBox cmdInput = new TextBox { BorderStyle = BorderStyle.None, BackColor = Color.White, ForeColor = Theme.Ink, Font = new Font("Consolas", 11F), Dock = DockStyle.Fill, MaxLength = 4000, AccessibleName = "PowerShell 命令" };
         private readonly RichTextBox cmdOutput = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 10F), BackColor = Color.FromArgb(24, 35, 45), ForeColor = Color.FromArgb(226, 235, 240), BorderStyle = BorderStyle.None, AccessibleName = "命令输出" };
-        private readonly RichTextBox fixDetail = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Color.White, Font = Theme.Normal, AccessibleName = "修改方案详情" };
+        private readonly RichTextBox fixDetail = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Theme.Surface1, ForeColor = Theme.TextPrimary, Font = Theme.Normal, AccessibleName = "修改方案详情" };
         private readonly ToggleCheckBox hideThinking = new ToggleCheckBox { Text = "隐藏思考", Checked = false, AccessibleName = "隐藏思考", BackColor = Color.White, ForeColor = Theme.Ink, Font = Theme.Normal };
         private readonly CheckBox elevate = new CheckBox { Text = "管理员", AutoSize = false, AccessibleName = "以管理员身份执行", FlatStyle = FlatStyle.Flat, BackColor = Color.White, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, CheckAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
         private readonly FlowLayoutPanel attachStrip = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true, BackColor = Color.White };
@@ -101,7 +101,7 @@ namespace WindowsAIAssistant.Native
         private int leftWidth = 258, rightWidth = 300, pollCount, activeWork;
         private long backendMs;
         private TextBox opsSearch;
-        private ComboBox opsStatusFilter;
+        private RoundedDropDown opsStatusFilter;
         private TableLayoutPanel listDetailPanel;
         private Control opsFilterBar;
         private readonly List<string> cmdHistory = new List<string>();
@@ -218,7 +218,7 @@ namespace WindowsAIAssistant.Native
             var host = Stack(21, -100); Place(host, 0, hostLabel); Place(host, 1, osLabel); host.Margin=new Padding(2,0,2,0);top.Controls.Add(host, 1, 0);
             themeButton = (RoundedButton)Btn(ThemeButtonText(), (s, e) => ShowThemeMenu());
             themeButton.Chevron = true; themeButton.Font = Theme.Small; themeButton.Dock = DockStyle.Fill; themeButton.AccessibleName = "切换界面主题";
-            tips.SetToolTip(themeButton, "切换界面主题：默认 / 黑夜主机 / 护眼 / 墨水（所有界面与弹窗统一换色）");
+            tips.SetToolTip(themeButton, "切换界面主题：默认 / 黑夜主题 / 护眼 / 墨水（所有界面与弹窗统一换色）");
             top.Controls.Add(themeButton, 2, 0);
             modelButton = Btn("未配置模型", (s,e) => ShowModelMenu()); ((RoundedButton)modelButton).Chevron = true; modelButton.Dock = DockStyle.Fill; tips.SetToolTip(modelButton, "点击切换已添加的模型；也可在「模型设置」中管理多个模型"); top.Controls.Add(modelButton, 3, 0);
             rightButton = Btn("☰", (s,e) => ToggleRightPanel()); rightButton.AccessibleName = "展开或收起右栏"; rightButton.Dock = DockStyle.Fill; tips.SetToolTip(rightButton, "展开或收起右栏"); tips.SetToolTip(leftButton, "展开或收起左栏"); top.Controls.Add(rightButton, 4, 0);
@@ -404,11 +404,17 @@ namespace WindowsAIAssistant.Native
             var body=new Panel{Dock=DockStyle.Fill,BackColor=Color.White};
             // 底部两行按钮独立为 38px 绝对行高，避免百分比行取整造成上下行按钮 1px 高度差。
             var content=Stack(-100,76);content.BackColor=Color.White;fixContent=content;
+            // v3.0.58：操作记录筛选栏改用圆角输入壳搜索框 + 圆角自绘状态下拉，保证可见边框/提示文字完整且随主题换色
             opsSearch = new HintTextBox { Hint = "搜索标题 / 指令 / 设备…", BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = Theme.Small, AccessibleName = "操作记录搜索" };
-            opsStatusFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Font = Theme.Small, AccessibleName = "操作记录状态筛选" };
-            opsStatusFilter.Items.AddRange(new object[] { "全部状态", "已执行成功", "执行失败", "已跳过", "已还原", "还原失败" });
-            opsStatusFilter.SelectedIndex = 0;
-            opsFilterBar = Bar(opsSearch, opsStatusFilter); opsFilterBar.Margin = new Padding(0);
+            Control opsSearchShell = InputShell(opsSearch, 32); opsSearchShell.Margin = new Padding(0, 0, 6, 0);
+            opsStatusFilter = new RoundedDropDown { Dock = DockStyle.Fill, Font = Theme.Small, AccessibleName = "操作记录状态筛选" };
+            opsStatusFilter.SetItems(new object[] { "全部状态", "已执行成功", "执行失败", "已跳过", "已还原", "还原失败" }, 0);
+            var filterBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.White, Padding = new Padding(0), Margin = new Padding(0) };
+            filterBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64));
+            filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
+            filterBar.Controls.Add(opsSearchShell, 0, 0); filterBar.Controls.Add(opsStatusFilter, 1, 0);
+            opsFilterBar = filterBar; opsFilterBar.Margin = new Padding(0);
             var listDetail=Stack(32,-38,-62);listDetailPanel=listDetail;listDetail.BackColor=Color.White;
             Place(listDetail,0,opsFilterBar);Place(listDetail,1,fixList);Place(listDetail,2,fixDetail);Place(content,0,listDetail);
             approveButton = Btn("批准并执行", (s,e) => Observe(FixAction("approve", true)), true); skipButton = Btn("跳过", (s,e) => Observe(FixAction("skip", true))); rollbackButton = Btn("一键还原", (s,e) => Observe(FixAction("rollback", true)));
@@ -571,7 +577,7 @@ namespace WindowsAIAssistant.Native
             UpdateScrollDownButton();
         }
 
-        // ---- 主题（v3.0.44：默认 / 黑夜主机 / 护眼 / 墨水；主界面、弹窗、笔记、常用工具、SSH 终端统一换色）
+        // ---- 主题（v3.0.44：默认 / 黑夜主题 / 护眼 / 墨水；主界面、弹窗、笔记、常用工具、SSH 终端统一换色）
         private static string ThemeButtonText()
         {
             return "主题：" + Theme.LabelOf(Theme.Current);
@@ -589,7 +595,7 @@ namespace WindowsAIAssistant.Native
             foreach (string key in new[] { "default", "night", "eye", "ink" })
             {
                 string k = key;
-                string label = (key == "night" ? "黑夜主机" : (key == "eye" ? "护眼主题" : (key == "ink" ? "墨水主题" : "默认主题")));
+                string label = (key == "night" ? "黑夜主题" : (key == "eye" ? "护眼主题" : (key == "ink" ? "墨水主题" : "默认主题")));
                 if (k == current) label = "✓ " + label;
                 items.Add(new RoundedMenuItem(label, "", delegate { ApplyTheme(k, true); }, false, false));
             }

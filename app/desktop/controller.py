@@ -1991,7 +1991,7 @@ class ControllerApp:
                                      fg=C["text2"], hover_bg=C["hover"], border=C["border_strong"],
                                      font=F(8.5), padx=7, pady=4, radius=13, chevron=True)
         self.model_pill.pack(side="right", padx=(0, 4), pady=12)
-        # v3.0.44：主题按钮位于模型选择按钮左侧（四套主题：默认 / 黑夜主机 / 护眼 / 墨水）
+        # v3.0.44：主题按钮位于模型选择按钮左侧（四套主题：默认 / 黑夜主题 / 护眼 / 墨水）
         self.theme_btn = PillButton(right_box, self._theme_button_text(), command=self.open_theme_menu, bg="#ffffff",
                                     fg=C["text2"], hover_bg=C["hover"], border=C["border_strong"],
                                     font=F(8.5), padx=7, pady=4, radius=13, chevron=True)
@@ -2135,7 +2135,7 @@ class ControllerApp:
             if note_win is not None and note_win.current_path:
                 self.root.after(50, note_win.editor.focus_set)
 
-    # ---- 主题（v3.0.44：默认 / 黑夜主机 / 护眼 / 墨水；所有界面与弹窗统一换色）
+    # ---- 主题（v3.0.44：默认 / 黑夜主题 / 护眼 / 墨水；所有界面与弹窗统一换色）
     def _theme_button_text(self) -> str:
         return "🎨 " + THEME_LABELS.get(getattr(self, "theme", "default"), "默认")
 
@@ -2151,7 +2151,7 @@ class ControllerApp:
         })
 
     def open_theme_menu(self):
-        """主题按钮菜单：默认 / 黑夜主机 / 护眼 / 墨水。"""
+        """主题按钮菜单：默认 / 黑夜主题 / 护眼 / 墨水。"""
         try:
             from .theme import popup_rounded_menu
             btn = getattr(self, "theme_btn", None)

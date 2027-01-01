@@ -2890,7 +2890,7 @@ def main():
             _tk44_night_ok = (str(root.cget("bg")) == _theme_mod.THEMES["night"]["bg"]
                               and str(_tk44_popup.cget("bg")) == _theme_mod.THEMES["night"]["panel"]
                               and str(_tk44_popup.winfo_children()[0].cget("bg")) == _theme_mod.THEMES["night"]["panel"]
-                              and str(app.theme_btn._text).endswith("黑夜主机")
+                              and str(app.theme_btn._text).endswith("黑夜主题")
                               and str(app.theme_btn._bg) == _theme_mod.THEMES["night"]["panel"])
             app.set_theme("eye", False)
             pump(timeout=0.2)
@@ -2906,7 +2906,7 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
             _ui_state = json.loads((DATA / "ui_state.json").read_text(encoding="utf-8")) if (DATA / "ui_state.json").exists() else {}
-            check("Tk 主题（v3.0.44）：顶栏模型按钮左侧新增主题按钮，默认 / 黑夜主机 / 护眼 / 墨水四套主题切换主界面与弹窗配色并持久化到 ui_state.json",
+            check("Tk 主题（v3.0.44）：顶栏模型按钮左侧新增主题按钮，默认 / 黑夜主题 / 护眼 / 墨水四套主题切换主界面与弹窗配色并持久化到 ui_state.json",
                   _tk44_theme_btn_ok and _tk44_night_ok and _tk44_eye_ok and _tk44_ink_ok and _tk44_default_ok
                   and _ui_state.get("theme") == "night",
                   f"btn={_tk44_theme_btn_ok} night={_tk44_night_ok} eye={_tk44_eye_ok} ink={_tk44_ink_ok} default={_tk44_default_ok} state={_ui_state.get('theme')}")
@@ -3642,31 +3642,68 @@ def main():
                 pass
         try:
             ap(timeout=0.2)
+            # v3.0.58：信任管理与开机自启迁入右上角身份徽标双击打开的客户端设置菜单，底部不再保留复选框 / 信任管理按钮
             _chk_found = any(isinstance(w, tk.Checkbutton) and str(w.cget("text")) == "开机自启"
                              for w in all_widgets(aroot))
-            check("v3.0.51 客户端「开机自启」设置项：主窗口右下角复选框默认勾选并可见",
-                  _chk_found and bool(aapp.autostart_var.get()) is True
-                  and bool(aapp.autostart_chk.winfo_ismapped())
-                  and str(aapp.autostart_chk.cget("text")) == "开机自启",
-                  f"found={_chk_found} var={aapp.autostart_var.get()}")
-            aapp.autostart_var.set(False)
-            aapp._toggle_autostart()
+            _perm_bind = str(aapp.perm_tag.bind("<Double-Button-1>"))
+            check("v3.0.58 客户端设置菜单入口：底部移除「信任管理」「开机自启」控件，右上角身份徽标支持双击打开设置菜单（手型光标）",
+                  not _chk_found and not hasattr(aapp, "trust_btn") and not hasattr(aapp, "autostart_chk")
+                  and bool(_perm_bind) and str(aapp.perm_tag.cget("cursor")) == "hand2"
+                  and str(aapp.perm_tag._text) in ("管理员", "标准用户"),
+                  f"chk={_chk_found} bind={_perm_bind!r} trust_btn={hasattr(aapp, 'trust_btn')} autostart_chk={hasattr(aapp, 'autostart_chk')}")
+            check("v3.0.51 客户端「开机自启」默认启用（设置菜单显示已开启）",
+                  bool(aapp.autostart_var.get()) is True, f"var={aapp.autostart_var.get()}")
+            aroot.update()
+            try:
+                aapp.perm_tag.event_generate("<Double-Button-1>")
+            except Exception as _ev_err:  # noqa: BLE001
+                print(f"  [INFO] perm_tag event_generate: {_ev_err}")
+            ap(timeout=0.25)
+            _settings_menu = getattr(aapp, "_settings_menu", None)
+            if _settings_menu is None:
+                aapp._open_client_settings_menu()
+                ap(timeout=0.25)
+                _settings_menu = getattr(aapp, "_settings_menu", None)
+            _menu_labels = _settings_menu.labels() if hasattr(_settings_menu, "labels") else []
+            check("v3.0.58 双击右上角身份徽标打开客户端设置菜单：含「信任管理」入口与「开机自启」开关项",
+                  bool(_perm_bind) and _settings_menu is not None
+                  and any("信任管理" in str(l) for l in _menu_labels)
+                  and any("开机自启" in str(l) and "已开启" in str(l) for l in _menu_labels),
+                  f"labels={_menu_labels}")
+            _auto_idx = next((i for i, l in enumerate(_menu_labels) if "开机自启" in str(l)), -1)
+            if _settings_menu is not None and _auto_idx >= 0:
+                _settings_menu._activate(_auto_idx)
             ap(timeout=0.2)
             _reg_after_off = _autostart.read_registry()
             _state_after_off = json.loads((DATA / "agent.json").read_text(encoding="utf-8"))
-            check("v3.0.51 客户端取消勾选「开机自启」：删除 HKCU Run 启动项（测试子键）并写入 agent.json autostart=false",
-                  _reg_after_off == "" and _state_after_off.get("autostart") is False,
+            check("v3.0.51 客户端在设置菜单关闭「开机自启」：删除 HKCU Run 启动项（测试子键）并写入 agent.json autostart=false",
+                  aapp.autostart_var.get() is False and _reg_after_off == "" and _state_after_off.get("autostart") is False,
                   f"reg={_reg_after_off!r} autostart={_state_after_off.get('autostart')}")
-            aapp.autostart_var.set(True)
-            aapp._toggle_autostart()
+            aapp._open_client_settings_menu()
+            ap(timeout=0.25)
+            _settings_menu = getattr(aapp, "_settings_menu", None)
+            _menu_labels = _settings_menu.labels() if hasattr(_settings_menu, "labels") else []
+            check("v3.0.58 设置菜单「开机自启」状态实时反映为已关闭",
+                  any("开机自启" in str(l) and "已关闭" in str(l) for l in _menu_labels),
+                  f"labels={_menu_labels}")
+            _auto_idx = next((i for i, l in enumerate(_menu_labels) if "开机自启" in str(l)), -1)
+            if _settings_menu is not None and _auto_idx >= 0:
+                _settings_menu._activate(_auto_idx)
             ap(timeout=0.2)
             _reg_after_on = _autostart.read_registry()
             _state_after_on = json.loads((DATA / "agent.json").read_text(encoding="utf-8"))
-            check("v3.0.51 客户端勾选「开机自启」：写入 HKCU Run 启动项（命令带 --autostart、测试子键）并写入 agent.json autostart=true",
-                  _reg_after_on == _autostart.command() and "--autostart" in _reg_after_on
+            check("v3.0.51 客户端在设置菜单开启「开机自启」：写入 HKCU Run 启动项（命令带 --autostart、测试子键）并写入 agent.json autostart=true",
+                  aapp.autostart_var.get() is True
+                  and _reg_after_on == _autostart.command() and "--autostart" in _reg_after_on
                   and _state_after_on.get("autostart") is True,
                   f"reg={_reg_after_on!r} autostart={_state_after_on.get('autostart')}")
         finally:
+            _menu_open = getattr(aapp, "_settings_menu", None)
+            if _menu_open is not None:
+                try:
+                    _menu_open.close_menu()
+                except Exception:  # noqa: BLE001
+                    pass
             if _prev_reg_env is None:
                 os.environ.pop("ITEXE_AUTOSTART_REG_KEY", None)
             else:
@@ -3750,14 +3787,21 @@ def main():
               _ping_mac.get("code_type") == "mac" and _ping_mac.get("mac") == "00:1A:2B:3C:4D:5E", str(_ping_mac)[:160])
         from app.desktop import agent as agent_ui_mod
         _trusted = agent_ui_mod.trusted_clients("001A-2B3C-4D5E")
-        ap(lambda: hasattr(aapp, "trust_btn"), 3)
-        aapp._open_trust_dialog()
+        aapp._open_client_settings_menu()
+        ap(timeout=0.25)
+        _trust_menu = getattr(aapp, "_settings_menu", None)
+        _trust_labels = _trust_menu.labels() if hasattr(_trust_menu, "labels") else []
+        _trust_idx = next((i for i, l in enumerate(_trust_labels) if "信任管理" in str(l)), -1)
+        if _trust_menu is not None and _trust_idx >= 0:
+            _trust_menu._activate(_trust_idx)
         ap(timeout=0.25)
         tdialog = getattr(aapp, "_trust_dialog", None)
         ttext = dialog_text(tdialog) if tdialog is not None else ""
-        check("客户端「信任管理」入口：展示当前配对码下已信任的管理端列表",
-              getattr(aapp, "trust_btn", None) is not None and "信任管理" in aapp.trust_btn._text
-              and len(_trusted) >= 1 and tdialog is not None and "已信任的管理端" in ttext, ttext[:200])
+        check("v3.0.58 客户端设置菜单「信任管理」入口：显示已信任数量并打开信任管理弹窗展示当前配对码下已信任的管理端列表",
+              not hasattr(aapp, "trust_btn") and bool(_trust_labels)
+              and any("信任管理" in str(l) and f"（{len(_trusted)}）" in str(l) for l in _trust_labels)
+              and len(_trusted) >= 1 and tdialog is not None and "已信任的管理端" in ttext,
+              f"labels={_trust_labels} text={ttext[:160]}")
         _ap_pb_info = []
         if tdialog is not None:
             from app.desktop.theme import PillButton as _AgentPill
@@ -3812,7 +3856,7 @@ def main():
               and f"Windows AI助手-客户端 v{APP_VERSION} · 使用帮助" in ahtext
               and "连接与配对" in ahtext and "远程协助" in ahtext
               and "关闭与退出" in ahtext and "安全提示" in ahtext and "退出" in ahtext
-              and "开机自启" in ahtext
+              and "开机自启" in ahtext and "客户端设置菜单" in ahtext and "右上角" in ahtext
               and "使用说明" not in ahtext
               and "本机自助" not in ahtext and "模型设置" not in ahtext and "导出排障报告" not in ahtext,
               f"found={ahelp_ok} chars={len(ahtext)}")

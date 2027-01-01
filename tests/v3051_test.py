@@ -368,12 +368,20 @@ def main():
         "and not args.autostart",
         "AgentApp(root, args.port, args.code, autostart_launch=args.autostart)",
         "self.autostart_var = tk.BooleanVar(value=autostart.enabled())",
-        'text="开机自启"', "command=self._toggle_autostart",
+        'self.perm_tag.bind("<Double-Button-1>", self._open_client_settings_menu)',
+        "def _client_settings_items(self):",
+        "def _open_client_settings_menu(self, _event=None):",
+        '"label": "开机自启：已开启（点击关闭）" if auto_on else "开机自启：已关闭（点击开启）"',
+        "def _toggle_autostart_from_menu(self):",
         "def _toggle_autostart(self):", "ok, msg = autostart.apply(want)",
         "self._autostart_launch and self.tray is not None",
         "已开机自启：客户端在系统托盘后台运行",
         "data.update({",
     ))
+    agent_removed = [anchor for anchor in ("self.trust_btn", "self.autostart_chk", 'text="开机自启"')
+                     if anchor in agent_src]
+    if agent_removed:
+        agent_missing.append("未移除底部旧控件: " + " / ".join(agent_removed))
     auto_missing = missing(auto_src, (
         'RUN_SUBKEY = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run"',
         'VALUE_NAME = "Windows AI助手-客户端"', 'AUTOSTART_ARG = "--autostart"',
@@ -383,9 +391,9 @@ def main():
         "return True", "winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER", "winreg.SetValueEx(",
         "ITEXE_AUTOSTART_DISABLE", "ITEXE_AUTOSTART_REG_KEY",
     ))
-    check("客户端开机自启静态锚点：主窗口右下角「开机自启」复选框（默认勾选、切换写注册表并持久化）、--autostart 托盘后台启动、帮助与卸载清理",
+    check("客户端开机自启静态锚点：默认启用，右上角身份徽标双击设置菜单承载「信任管理」与「开机自启」开关（切换写注册表并持久化）、--autostart 托盘后台启动、帮助与卸载清理",
           not agent_missing and not auto_missing
-          and "默认开启「开机自启」" in help_src
+          and "默认开启「开机自启」" in help_src and "客户端设置菜单" in help_src
           and "Remove-ItemProperty -LiteralPath $runKey -Name 'Windows AI助手-客户端'" in uninstall_ps1
           and "procedure CurUninstallStepChanged" in native_iss
           and "RegDeleteValue(HKCU, 'Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'Windows AI助手-客户端');" in native_iss,

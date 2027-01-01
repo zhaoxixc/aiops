@@ -307,12 +307,38 @@ namespace WindowsAIAssistant.Native
                 string subtitle = (J.Str(f,"device_name","本机")) + " · " + J.Str(f,"created_at") + (dur.Length > 0 ? " · 耗时 " + dur : "");
                 list.Add(new Card(J.Str(f,"id"),J.Str(f,"title"),subtitle,J.Str(f,"problem"),FixStatus(f)){BadgeColor=FixBadgeColor(f)});
             }
+            bool opsFiltered = !String.IsNullOrWhiteSpace(opsSearch == null ? "" : opsSearch.Text) || (opsStatusFilter != null && opsStatusFilter.SelectedIndex > 0);
+            bool opsEmpty = showOps && list.Count == 0;
             if (opsFilterBar != null) { opsFilterBar.Visible = showOps; }
-            if (listDetailPanel != null && listDetailPanel.RowStyles.Count > 0) { listDetailPanel.RowStyles[0].Height = showOps ? 32 : 0; listDetailPanel.PerformLayout(); }
-            fixList.MultiSelect=showOps;fixList.EmptyText=showOps?(String.IsNullOrWhiteSpace(opsSearch == null ? "" : opsSearch.Text) ? "暂无操作记录" : "没有符合条件的操作记录"):"暂无待确认的修改方案";fixList.SetCards(list);fixesButton.Text="修改确认与还原 "+fixes.Count(f=>J.Str(f,"status")=="pending");
+            if (listDetailPanel != null && listDetailPanel.RowStyles.Count >= 3)
+            {
+                listDetailPanel.RowStyles[0] = new RowStyle(SizeType.Absolute, showOps ? 32 : 0);
+                if (opsEmpty)
+                {
+                    listDetailPanel.RowStyles[1] = new RowStyle(SizeType.Percent, 100);
+                    listDetailPanel.RowStyles[2] = new RowStyle(SizeType.Absolute, 0);
+                }
+                else
+                {
+                    listDetailPanel.RowStyles[1] = new RowStyle(SizeType.Percent, 38);
+                    listDetailPanel.RowStyles[2] = new RowStyle(SizeType.Percent, 62);
+                }
+                listDetailPanel.PerformLayout();
+            }
+            if (fixDetail != null) fixDetail.Visible = !opsEmpty;
+            fixList.MultiSelect=showOps;fixList.EmptyText=showOps?(opsFiltered ? "没有符合条件的操作记录" : "暂无操作记录"):"暂无待确认的修改方案";fixList.SetCards(list);fixesButton.Text="修改确认与还原 "+fixes.Count(f=>J.Str(f,"status")=="pending");
             if(clearHistoryButton!=null)clearHistoryButton.Enabled=fixes.Any(f=>!IsOpenFix(f));
-            pendingTab.SelectedStyle=!showOps;opsTab.SelectedStyle=showOps;pendingTab.Invalidate();opsTab.Invalidate();emptyFixView.ShowingOps=showOps;emptyFixView.Visible=list.Count==0;emptyFixView.Invalidate();if(fixContent!=null)fixContent.Visible=list.Count>0;
-            if(list.Count==0)emptyFixView.BringToFront();RenderFixDetail();
+            pendingTab.SelectedStyle=!showOps;opsTab.SelectedStyle=showOps;pendingTab.Invalidate();opsTab.Invalidate();
+            if (emptyFixView != null)
+            {
+                emptyFixView.ShowingOps = showOps;
+                emptyFixView.Visible = !showOps && list.Count == 0;
+                emptyFixView.Invalidate();
+            }
+            // 操作记录筛选无匹配时仍保留筛选栏、列表空态和底部操作按钮（只隐藏详情区），不再整块切到空态覆盖层
+            if (fixContent != null) fixContent.Visible = showOps || list.Count > 0;
+            if (emptyFixView != null && emptyFixView.Visible) emptyFixView.BringToFront();
+            RenderFixDetail();
         }
         private Dictionary<string,object> SelectedFix { get { return fixes.Find(f=>J.Str(f,"id")==fixList.SelectedId); } }
         private static string FixDurationText(Dictionary<string,object> f)
@@ -346,6 +372,8 @@ namespace WindowsAIAssistant.Native
         }
         private void RenderFixDetail()
         {
+            // v3.0.58：方案详情文字与底色跟随当前主题 token（修复黑夜主题下黑字黑底不可读）
+            fixDetail.BackColor = Theme.Surface1; fixDetail.ForeColor = Theme.TextPrimary;
             var f=SelectedFix;fixDetail.Text=FixText(f);string statusText=J.Str(f,"status"), rollback=J.Str(f,"rollback_status");
             approveButton.Enabled=f!=null&&statusText=="pending";skipButton.Enabled=f!=null&&statusText=="pending";rollbackButton.Enabled=f!=null&&(statusText=="done"||statusText=="failed")&&rollback!="done"&&rollback!="running"&&!String.IsNullOrWhiteSpace(J.Str(f,"rollback_commands"));detailsButton.Enabled=f!=null;
         }
@@ -429,7 +457,7 @@ namespace WindowsAIAssistant.Native
                 var layout=Stack(24,-100,44);
                 var hero=DialogHero("案","修改方案","查看完整方案内容，可导出为 Markdown 文件；批准、跳过与还原请在右侧操作");
                 Place(layout,0,hero);
-                var txt=new RichTextBox{Dock=DockStyle.Fill,ReadOnly=true,Text=FixText(f),Font=Theme.Normal,BorderStyle=BorderStyle.None,BackColor=Color.White,ForeColor=Theme.Ink,ScrollBars=RichTextBoxScrollBars.Vertical};
+                var txt=new RichTextBox{Dock=DockStyle.Fill,ReadOnly=true,Text=FixText(f),Font=Theme.Normal,BorderStyle=BorderStyle.None,BackColor=Theme.Surface1,ForeColor=Theme.TextPrimary,ScrollBars=RichTextBoxScrollBars.Vertical};
                 var card=DialogCard(txt);card.Margin=new Padding(0,0,0,6);Place(layout,1,card);
                 var export=Btn("导出方案",null,true);
                 export.Click+=delegate{try{SaveFixDetail(f);}catch(Exception ex){ShowNotice(dlg,"导出失败",ex.Message);}};

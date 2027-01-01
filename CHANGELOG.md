@@ -5,6 +5,16 @@
 
 ---
 
+### v3.0.58 体验修复增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
+
+在 v3.0.58 基础上继续修复用户反馈的四项界面与客户端体验问题，三端（原生 / WebView2 / Tk）同步，版本号与原安装包保持不变（`dist\data\` 真实数据与历史安装包保持不动）：
+
+- **黑夜主题名称统一**：将主题名「黑夜主机」统一更正为「黑夜主题」，同步更新原生 / Web / Tk 主题菜单、按钮文案、`THEME_LABELS` / `THEME_NAMES`、README、CHANGELOG 与相关回归测试。
+- **黑夜主题右侧详情可读性修复（原生）**：修复原生管理端右侧「修改方案详情」RichTextBox 初始只设置白底、未设置主题前景色导致黑夜主题下黑字暗底不可读的问题；`fixDetail` 初始化与 `RenderFixDetail()` 每次统一使用当前主题 token（`Theme.Surface1` 背景 / `Theme.TextPrimary` 前景），「完整方案」弹窗正文同步使用主题 token，主题切换时由 `Recolor` 同步映射并在四主题切换回归中校验。
+- **右侧操作记录筛选栏修复（原生）**：搜索框改为圆角输入壳（`InputShell`），状态下拉改为圆角自绘 `RoundedDropDown`（搜索框占 64% / 状态下拉占 36%，单行提示文字垂直居中并省略溢出），解决搜索框文字显示不全与缺少搜索框样式的问题；操作记录筛选无匹配记录时保留搜索框、状态下拉与列表空态提示「没有符合条件的操作记录」，不再由 `EmptyFixView` 整块覆盖筛选行（待确认空状态仍显示空态覆盖层）。
+- **客户端设置菜单（Tk 客户端）**：将「信任管理」与「开机自启」从主界面底部迁入客户端设置菜单，双击右上角「管理员 / 标准用户」身份徽标打开；菜单展示已信任管理端数量（点击打开信任管理弹窗）与开机自启当前状态（点击切换并写入 HKCU Run 及 `agent.json`），底部移除原「信任管理」按钮与「开机自启」复选框，保持开机自启默认启用；同步更新界面安全提示与客户端使用帮助。
+- **测试**：`tests\desktop_test.py` 新增双击徽标打开设置菜单、菜单切换开机自启与信任管理入口行为断言，并更新帮助文案断言；`tests\v3051_test.py` 更新客户端开机自启静态锚点；`tests\v3044_test.py` / `tests\webview2_test.py` 同步主题名断言；`windows_native\RegressionDialogs.cs` 新增黑夜主题右侧详情 / 完整方案弹窗前景与背景 token 校验、筛选栏圆角样式与无匹配保留筛选行行为断言。
+
 ### v3.0.58 功能增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
 
 在 v3.0.58 基础上增补五项功能，版本号与原安装包保持不变（`dist\data\` 真实数据与历史安装包保持不动）：
@@ -31,7 +41,7 @@
 
 `dist\Windows AI助手-Setup-3.0.58.exe` 为最新原生管理端安装包，沿用原安装标识及数据目录，覆盖升级会保留 `data\notes` 中已有笔记与 `data\quick_tools.json` 常用工具；桌面版同步发布 `dist\Windows AI助手-v1.48-免安装版.zip` 与 `dist\Windows AI助手-v1.48-快速启动版.zip`。v3.0.57 安装包、v1.47 zip 等历史产物全部保留。本版本从根因修复主题切换后 AI 诊断与 SSH 终端 AI 执行输出局部颜色错乱问题（桌面版同步版本号 v1.48）：
 
-- **主题切换后会话颜色错乱根因修复（原生）**：修复在默认 / 黑夜主机 / 护眼 / 墨水主题间切换后，AI 诊断会话与 SSH 终端 AI 执行输出中行内代码、用户气泡、高亮与语义色区域显示异常（默认行内代码底板偏绿 / 棕、黑夜亮绿底暗字、护眼棕底、墨水黑底黑字）的问题。根因：① RichEdit 加载 RTF 后按首次用色顺序重排并去重 `\colortbl`，v3.0.57 用固定 24 色顺序的新主题颜色表整体覆盖，导致正文 `\cfN` / `\highlightN` 索引错位；切换主机时按当前主题重新生成 RTF 所以暂时正常，再切主题又异常。② WinForms `RichTextBox.ForeColor` 赋值会把整篇文本重设为单一颜色，主题切换时通用 `Recolor` 在刷新 RTF 前改 `ForeColor`，破坏行内代码 / 标题 / 错误提示等语义色。现四套主题 24 个语义色槽去重保证映射唯一；`Rtf.ReplaceThemeColors(rtf, oldTheme, newTheme)` 逐项解析现有 `\colortbl` 并按旧主题槽位 → 新主题槽位映射颜色值（保持条目顺序与正文引用不变，并同步映射控件默认前景色条目）；`ChatFeed` 记录内容实际主题 `contentTheme`，`RefreshThemeRtf(backColor, foreColor)` 先读取旧 RTF 再更新底色 / 前景色并回写映射后的 RTF，`Recolor` 对 `ChatFeed` 走专用路径。
+- **主题切换后会话颜色错乱根因修复（原生）**：修复在默认 / 黑夜主题 / 护眼 / 墨水主题间切换后，AI 诊断会话与 SSH 终端 AI 执行输出中行内代码、用户气泡、高亮与语义色区域显示异常（默认行内代码底板偏绿 / 棕、黑夜亮绿底暗字、护眼棕底、墨水黑底黑字）的问题。根因：① RichEdit 加载 RTF 后按首次用色顺序重排并去重 `\colortbl`，v3.0.57 用固定 24 色顺序的新主题颜色表整体覆盖，导致正文 `\cfN` / `\highlightN` 索引错位；切换主机时按当前主题重新生成 RTF 所以暂时正常，再切主题又异常。② WinForms `RichTextBox.ForeColor` 赋值会把整篇文本重设为单一颜色，主题切换时通用 `Recolor` 在刷新 RTF 前改 `ForeColor`，破坏行内代码 / 标题 / 错误提示等语义色。现四套主题 24 个语义色槽去重保证映射唯一；`Rtf.ReplaceThemeColors(rtf, oldTheme, newTheme)` 逐项解析现有 `\colortbl` 并按旧主题槽位 → 新主题槽位映射颜色值（保持条目顺序与正文引用不变，并同步映射控件默认前景色条目）；`ChatFeed` 记录内容实际主题 `contentTheme`，`RefreshThemeRtf(backColor, foreColor)` 先读取旧 RTF 再更新底色 / 前景色并回写映射后的 RTF，`Recolor` 对 `ChatFeed` 走专用路径。
 - **测试**：新增 `tests\v3058_test.py`（四套主题 24 色唯一性、`ReplaceThemeColors` / `ChatFeed.contentTheme` / `RefreshThemeRtf` / `Recolor` 专用路径 / `RegressionDialogs` 探针静态锚点、RichEdit 重排去重与 `ForeColor` 单色化根因探针、四套主题两轮切换颜色行为探针、文档与版本校验、C# 5 语法 / 禁用词 / 编码检查）；`tests\v3042_test.py` ~ `v3057_test.py` 适配版本号 3.0.58 / 1.48 与主题适配锚点；`windows_native\RegressionDialogs.cs` 新增真实 `ChatFeed` 连续切换四套主题两轮的行内代码 / 用户气泡颜色回归。
 - **打包**：已重新生成 `dist\Windows AI助手-Setup-3.0.58.exe`、`dist\Windows AI助手-v1.48-免安装版.zip`、`dist\Windows AI助手-v1.48-快速启动版.zip` 以及桌面版单文件 exe（管理端 / 客户端版本资源 1.48）；完整回归、原生回归四模式与安装器迁移 / 升级 / 正式包验证全部通过；历史 v3.0.57 安装包与 v1.47 zip 保留。
 - 版本号同步更新为原生 `v3.0.58`、桌面版 `v1.48`；`dist\data\` 真实数据与历史安装包（含 v3.0.57 安装包、v1.47 zip）保持不动。
@@ -178,7 +188,7 @@
 - **笔记左侧目录栏可收起 / 展开**：标题行最左新增 ☰ 按钮（与 SSH 终端主机栏收起按钮一致），收起后隐藏目录栏、再次点击恢复；Web 端记住收起状态。
 - **Ctrl+C / Ctrl+V 与网址识别跳转**：笔记编辑区支持 Ctrl+C 复制、Ctrl+X 剪切、Ctrl+V 粘贴（原生在窗体级 `ProcessCmdKey` 统一分发并改用 `SelectedText` 插入纯文本，`ShortcutsEnabled=false` 下依然可靠）；输入或粘贴的网址（http / https / www.）自动识别为可点击链接（Web `a.notes-link`、Tk `link` 标签、原生 `DetectUrls` + `LinkClicked`），点击直接经 `POST /api/open-url` 在默认浏览器打开（仅允许 http / https），右键菜单新增「打开网址」；Markdown 导入导出同步支持 `[文字](网址)` 与裸网址链接。
 - **主界面「常用工具」内嵌页签**：位于顶部「笔记」右侧（Tk 在左侧栏「笔记」右侧并排），点击在主界面内嵌打开（不弹新窗口）；可手动输入程序 / 文件 / 文件夹路径或 CMD 命令（例如 `control` 打开控制面板），也可选择文件或直接拖拽文件到面板上传（保存到 `data\quick_tools_files\` 并提取原图标，失败显示内置图标）；卡片显示图标 / 名称 / 目标 / 类型，单击打开、可删除；后端新增 `app\quick_tools.py` 与 `GET /api/quick-tools`、`POST /api/quick-tools/add|upload|delete|launch`，`ITEXE_QUICK_TOOLS_DRY_RUN=1` 干跑。
-- **顶栏主题按钮（四套主题，含弹窗与墨水主题笔记黑白）**：位于模型选择按钮左侧；提供默认主题 / 黑夜主机（#0f1419）/ 护眼主题（#e9e2cf）/ 墨水主题（#f1f1f1）四套配色，实时切换全部界面与弹窗（原生动态调色板 + 深色标题栏 + 圆角右键菜单同步，Tk `theme.py` 递归重着色含 Toplevel 弹窗，Web `html[data-theme]` 与 CSS 变量），选择结果写入 `ui_state.json` 的 `theme` 字段并在启动时恢复；墨水主题下笔记文字与背景强制黑白（#111111 / #ffffff，代码块浅灰）、图片转灰度，原有文字颜色 / 背景色保存数据不丢失（未编辑时保存仍保留原色，切回其它主题恢复原色显示）。
+- **顶栏主题按钮（四套主题，含弹窗与墨水主题笔记黑白）**：位于模型选择按钮左侧；提供默认主题 / 黑夜主题（#0f1419）/ 护眼主题（#e9e2cf）/ 墨水主题（#f1f1f1）四套配色，实时切换全部界面与弹窗（原生动态调色板 + 深色标题栏 + 圆角右键菜单同步，Tk `theme.py` 递归重着色含 Toplevel 弹窗，Web `html[data-theme]` 与 CSS 变量），选择结果写入 `ui_state.json` 的 `theme` 字段并在启动时恢复；墨水主题下笔记文字与背景强制黑白（#111111 / #ffffff，代码块浅灰）、图片转灰度，原有文字颜色 / 背景色保存数据不丢失（未编辑时保存仍保留原色，切回其它主题恢复原色显示）。
 - **测试**：新增 `tests\v3044_test.py`（`quick_tools` 后端单测、`/api/open-url` 与 `/api/ui-state` 的 `theme`、三端 v3.0.44 静态锚点、C# 5 语法约束、禁用词 / 缺字字符与编码检查）；`tests\v3041_test.py`、`tests\v3042_test.py`、`tests\v3043_test.py` 等历史测试适配版本号 3.0.44 / 1.34 与新工具栏 / 管理菜单 / 移除大纲锚点；`tests\desktop_test.py` 新增 Tk 七按钮单行 + 管理菜单 + 侧栏收起 + Ctrl+C/V 与网址点击干跑 + 墨水主题黑白与原色保留 + 常用工具内嵌 + 四套主题与弹窗换色；`tests\webview2_test.py` 新增 Web 管理菜单 / 侧栏收起 / 网址识别点击 / 四套主题含墨水黑白与弹窗配色 / 常用工具添加打开上传删除端到端；原生回归 `dialogs` 更新 `VerifyNotesDialog`（7 项单行工具栏、管理菜单、侧栏收起、Ctrl+C/V、网址点击、墨水文黑白与原色保留）并新增 `VerifyQuickTools`（常用工具页签、CMD 命令添加与打开干跑、上传 / 删除、四套主题换色与 `ui_state` 持久化）；`tests\ssh_terminal_test.py`、`tests\exe_test.py`、`tests\tools_test.py` 及原生回归四模式、安装器三场景保持通过。
 - 版本号同步更新为原生 `v3.0.44`、桌面版 `v1.34`；`dist\data\` 真实数据与历史安装包（含 v3.0.43 安装包、v1.33 zip）保持不动。
 

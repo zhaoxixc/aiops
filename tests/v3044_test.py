@@ -339,13 +339,13 @@ def main():
     top_start = web_index.find('class="top-actions"')
     top_end = web_index.find("</header>", top_start) if top_start >= 0 else -1
     top_html = web_index[top_start:top_end] if top_start >= 0 and top_end > top_start else ""
-    check("Web 顶栏（v3.0.44）：模型按钮左侧为四套主题选择器（默认 / 黑夜主机 / 护眼 / 墨水），「笔记」右侧新增「常用工具」页签",
+    check("Web 顶栏（v3.0.44）：模型按钮左侧为四套主题选择器（默认 / 黑夜主题 / 护眼 / 墨水），「笔记」右侧新增「常用工具」页签",
           top_html != ""
           and 0 <= top_html.find('id="themePicker"') < top_html.find('class="model-picker"')
           and 0 <= top_html.find('id="btnNotes"') < top_html.find('id="btnQuickTools"') < top_html.find('id="btnFixes"')
           and all(k in top_html for k in (
               'id="btnTheme"', 'id="themeLabel"', 'id="themeMenu"', 'data-theme="default"', 'data-theme="night"',
-              'data-theme="eye"', 'data-theme="ink"', '默认主题', '黑夜主机', '护眼主题', '墨水主题'))
+              'data-theme="eye"', 'data-theme="ink"', '默认主题', '黑夜主题', '护眼主题', '墨水主题'))
           and 'id="btnQuickTools"' in web_index and '>常用工具</button>' in top_html,
           top_html[:200])
 
@@ -382,8 +382,8 @@ def main():
           tools_html[:200])
 
     js_missing = missing(web_app, (
-        "const THEME_LABELS = { default: '默认', night: '黑夜主机', eye: '护眼', ink: '墨水' };",
-        "const THEME_NAMES = { default: '默认主题', night: '黑夜主机', eye: '护眼主题', ink: '墨水主题' };",
+        "const THEME_LABELS = { default: '默认', night: '黑夜主题', eye: '护眼', ink: '墨水' };",
+        "const THEME_NAMES = { default: '默认主题', night: '黑夜主题', eye: '护眼主题', ink: '墨水主题' };",
         "function themeApply(name, persist)", "root.setAttribute('data-theme', t);",
         "saveUi({ theme: t });", "function notesOpenUrl(url)",
         "api('/api/open-url', { method: 'POST', body: { url: raw } })",
@@ -444,7 +444,7 @@ def main():
         "isinstance(w, tk.Toplevel)", "isinstance(w, tk.Text)", 'tag.startswith("fg_")', 'tag.startswith("bg_")',
         "def _known_toplevels(", "def out_extra_toplevels(",
     ))
-    check("Tk theme.py（v3.0.44）：THEMES 四套主题（黑夜主机 #0f1419 / 护眼 #e9e2cf / 墨水 #f1f1f1）、apply_theme 递归重着色"
+    check("Tk theme.py（v3.0.44）：THEMES 四套主题（黑夜主题 #0f1419 / 护眼 #e9e2cf / 墨水 #f1f1f1）、apply_theme 递归重着色"
           "（含 Toplevel 弹窗、Canvas、Text 的 fg_/bg_ 颜色标签）",
           not tk_theme_missing, "missing=" + str(tk_theme_missing))
 
@@ -488,7 +488,7 @@ def main():
         "notesTabButton, toolsTabButton, fixesButton", "if (notes) EnsureNotesPanel();", "if (tools) EnsureToolsPanel();",
         "if (notesTabButton != null) notesTabButton.SelectedStyle = notes;",
         "if (toolsTabButton != null) toolsTabButton.SelectedStyle = tools;",
-        'return "主题：" + Theme.LabelOf(Theme.Current);', "private void ShowThemeMenu()", "黑夜主机", "护眼主题",
+        'return "主题：" + Theme.LabelOf(Theme.Current);', "private void ShowThemeMenu()", "黑夜主题", "护眼主题",
         "墨水主题", "默认主题", "private void ApplyTheme(string name, bool persist)", "Theme.Apply(this, target);",
         "notesController.RefreshTheme(notesContentBefore);", "toolsController.RefreshTheme();",
         'SavePreference(J.Make("theme", target));', 'ApplyTheme(J.Str(prefs, "theme", "default"), false);',

@@ -133,7 +133,7 @@ namespace WindowsAIAssistant.Native
         internal static string LabelOf(string name)
         {
             string n = Normalize(name);
-            if (n == "night") return "黑夜主机";
+            if (n == "night") return "黑夜主题";
             if (n == "eye") return "护眼";
             if (n == "ink") return "墨水";
             return "默认";

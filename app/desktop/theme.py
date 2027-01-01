@@ -111,7 +111,7 @@ C = {
 # 说明：C 始终保持为同一个 dict 对象（其它模块 import 的是同一引用），切换主题时原地更新内容；
 # 已存在的控件由 apply_theme(root, name) 按旧调色板 → 新调色板映射重着色。
 DEFAULT_PALETTE = dict(C)
-THEME_LABELS = {"default": "默认", "night": "黑夜主机", "eye": "护眼", "ink": "墨水"}
+THEME_LABELS = {"default": "默认", "night": "黑夜主题", "eye": "护眼", "ink": "墨水"}
 
 
 def _make_palette(**overrides):

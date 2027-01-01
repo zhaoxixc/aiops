@@ -207,9 +207,9 @@
     });
   }
 
-  /* ------------------------------------------------------------ 界面主题（默认 / 黑夜主机 / 护眼 / 墨水） */
-  const THEME_LABELS = { default: '默认', night: '黑夜主机', eye: '护眼', ink: '墨水' };
-  const THEME_NAMES = { default: '默认主题', night: '黑夜主机', eye: '护眼主题', ink: '墨水主题' };
+  /* ------------------------------------------------------------ 界面主题（默认 / 黑夜主题 / 护眼 / 墨水） */
+  const THEME_LABELS = { default: '默认', night: '黑夜主题', eye: '护眼', ink: '墨水' };
+  const THEME_NAMES = { default: '默认主题', night: '黑夜主题', eye: '护眼主题', ink: '墨水主题' };
   let currentTheme = 'default';
   let themeTransitionTimer = 0;
 

@@ -35,8 +35,8 @@ from . import about_help, autostart
 from .dialogs import DialogHero, dialog_card, primary_button, secondary_button, show_confirm, show_notice
 from .theme import (C, F, FAM, FAM_EMOJI, FAM_MONO, PillButton, RoundedBox, ScrollFrame, TagChip,
                     apply_window_icon, bind_mousewheel, bind_repaint_on_restore, cancel_window_timers,
-                    center_window, draw_brand_logo, layout_scale, link_label, repaint_window,
-                    resource_path, round_rect, show_toast, show_window, widget_bg)
+                    center_window, draw_brand_logo, layout_scale, link_label, popup_rounded_menu,
+                    repaint_window, resource_path, round_rect, show_toast, show_window, widget_bg)
 from .tray import TrayIcon
 from ..util import DATA_DIR, append_rotating_log, file_signature, load_json, now_str, save_json
 
@@ -1404,6 +1404,12 @@ class AgentApp:
         self.perm_tag = TagChip(header_in, perm_text, bg=perm_bg, fg=perm_fg, border=perm_border,
                                 font=F(8.3, "bold"), radius=10, padx=10, pady=4)
         self.perm_tag.pack(side="right")
+        # v3.0.58：双击右上角身份徽标打开客户端设置菜单（信任管理 / 开机自启）
+        try:
+            self.perm_tag.configure(cursor="hand2")
+        except Exception:  # noqa: BLE001
+            pass
+        self.perm_tag.bind("<Double-Button-1>", self._open_client_settings_menu)
         tk.Frame(root, bg=C["border"], height=1).pack(fill="x")
 
         # 主体
@@ -1413,18 +1419,12 @@ class AgentApp:
         foot.pack(side="bottom", fill="x", pady=(10, 0))
         if not core.elevated:
             secondary_button(foot, "以管理员身份重启", self._restart_elevated, padx=14, pady=7).pack(side="left")
-        self.trust_btn = secondary_button(foot, "信任管理", self._open_trust_dialog, padx=14, pady=7)
-        self.trust_btn.pack(side="left", padx=(8 if not core.elevated else 0, 0))
         self.unlock_btn = secondary_button(foot, "解除认证限制", self._unlock_auth_limits, padx=12, pady=7)
         self._update_trust_button()
         secondary_button(foot, "退出", self.on_close, danger=True, padx=20, pady=7).pack(side="right")
-        # v3.0.51：开机自启设置（默认启用；登录 Windows 后在托盘后台启动，可随时取消勾选）
+        # v3.0.51：开机自启默认启用（登录 Windows 后在托盘后台启动）；v3.0.58 起入口迁入右上角徽标双击设置菜单
         self.autostart_var = tk.BooleanVar(value=autostart.enabled())
-        self.autostart_chk = tk.Checkbutton(
-            foot, text="开机自启", variable=self.autostart_var, command=self._toggle_autostart,
-            bg=C["bg"], fg=C["text2"], activebackground=C["bg"], activeforeground=C["text"],
-            selectcolor="#ffffff", font=F(8.8), highlightthickness=0, bd=0, cursor="hand2")
-        self.autostart_chk.pack(side="right", padx=(0, 10))
+        self._settings_menu = None
 
         # 状态行
         status_row = tk.Frame(body, bg=C["bg"])
@@ -1495,7 +1495,7 @@ class AgentApp:
         tip_in = tk.Frame(tip.body, bg=C["tint"])
         tip_in.pack(fill="x", padx=8, pady=5)
         tk.Label(tip_in, text="安全提示", bg=C["tint"], fg=C["green_text"], font=F(8.8, "bold")).pack(anchor="w")
-        tip_text = tk.Label(tip_in, text="对方连接后先做只读检查。任何修改须在管理端批准后才能执行；已信任的管理端可在「信任管理」中查看、移除或恢复。关闭窗口会收纳至托盘，结束时请点「退出」。",
+        tip_text = tk.Label(tip_in, text="对方连接后先做只读检查。任何修改须在管理端批准后才能执行；双击右上角身份徽标可打开客户端设置菜单，管理信任管理与开机自启。关闭窗口会收纳至托盘，结束时请点「退出」。",
                             bg=C["tint"], fg=C["muted"], font=F(8.3), wraplength=640, justify="left")
         tip_text.pack(anchor="w", pady=(2, 0))
         tip_in.bind("<Configure>", lambda e: tip_text.configure(wraplength=max(180, e.width - 8)))
@@ -1599,15 +1599,65 @@ class AgentApp:
         self._update_trust_button()
 
     def _update_trust_button(self):
-        btn = getattr(self, "trust_btn", None)
+        """v3.0.58：信任管理入口迁入右上角徽标双击设置菜单，这里只记录已信任数量供菜单展示。"""
         core = self.core
-        if btn is None or core is None:
+        if core is None:
             return
         try:
-            count = len(trusted_clients(core.code))
-            btn.set_text(f"信任管理（{count}）" if count else "信任管理")
+            self._trust_count = len(trusted_clients(core.code))
         except Exception:  # noqa: BLE001
-            pass
+            self._trust_count = 0
+
+    def _client_settings_items(self):
+        """客户端设置菜单项：信任管理（显示已信任数量）与开机自启（显示当前开关状态）。"""
+        core = self.core
+        count = 0
+        try:
+            if core is not None:
+                count = len(trusted_clients(core.code))
+        except Exception:  # noqa: BLE001
+            count = int(getattr(self, "_trust_count", 0) or 0)
+        auto_on = bool(self.autostart_var.get()) if getattr(self, "autostart_var", None) is not None else autostart.enabled()
+        return [
+            {"label": f"信任管理（{count}）…" if count else "信任管理…", "command": self._open_trust_dialog},
+            {"label": "开机自启：已开启（点击关闭）" if auto_on else "开机自启：已关闭（点击开启）",
+             "command": self._toggle_autostart_from_menu},
+        ]
+
+    def _open_client_settings_menu(self, _event=None):
+        """双击右上角「管理员 / 标准用户」徽标打开客户端设置菜单。"""
+        cur = getattr(self, "_settings_menu", None)
+        if cur is not None:
+            try:
+                if cur.winfo_exists():
+                    cur.close_menu()
+            except Exception:  # noqa: BLE001
+                pass
+            self._settings_menu = None
+        try:
+            tag = getattr(self, "perm_tag", None)
+            self.root.update_idletasks()
+            if tag is not None:
+                x = int(tag.winfo_rootx() + tag.winfo_width() - 224)
+                y = int(tag.winfo_rooty() + tag.winfo_height() + 6)
+            else:
+                x = int(self.root.winfo_rootx() + self.root.winfo_width() - 232)
+                y = int(self.root.winfo_rooty() + 64)
+            menu = popup_rounded_menu(self.root, x, y, self._client_settings_items(), width=220,
+                                      on_close=lambda: setattr(self, "_settings_menu", None))
+            self._settings_menu = menu
+            return menu
+        except Exception:  # noqa: BLE001
+            self._settings_menu = None
+            return None
+
+    def _toggle_autostart_from_menu(self):
+        """设置菜单切换开机自启：翻转开关后写入 / 删除 HKCU Run 并持久化到 agent.json。"""
+        try:
+            self.autostart_var.set(not bool(self.autostart_var.get()))
+        except Exception:  # noqa: BLE001
+            return
+        self._toggle_autostart()
 
     def _toggle_autostart(self):
         """v3.0.51：切换开机自启：写入 / 删除 HKCU Run 启动项并持久化到 agent.json。"""

@@ -426,8 +426,13 @@ namespace WindowsAIAssistant.Native
             if((m.Msg!=WmPaint&&m.Msg!=WmPrint&&m.Msg!=WmPrintClient)||String.IsNullOrEmpty(Hint)||TextLength!=0)return;
             using(var g=m.Msg==WmPaint?Graphics.FromHwnd(Handle):Graphics.FromHdc(m.WParam))
             {
-                var rect=new Rectangle(2,2,Math.Max(10,ClientSize.Width-4),Math.Max(10,ClientSize.Height-4));
-                TextRenderer.DrawText(g,Hint,Font,rect,Theme.Placeholder,BackColor,TextFormatFlags.Top|TextFormatFlags.Left|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
+                // 单行搜索框提示垂直居中并省略溢出，多行输入框保持顶部换行排版
+                bool multi = Multiline;
+                var rect = multi ? new Rectangle(2, 2, Math.Max(10, ClientSize.Width - 4), Math.Max(10, ClientSize.Height - 4))
+                    : new Rectangle(1, 0, Math.Max(10, ClientSize.Width - 2), Math.Max(10, ClientSize.Height));
+                TextFormatFlags flags = multi ? (TextFormatFlags.Top | TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding)
+                    : (TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                TextRenderer.DrawText(g,Hint,Font,rect,Theme.Placeholder,BackColor,flags);
             }
         }
         protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);Invalidate();}

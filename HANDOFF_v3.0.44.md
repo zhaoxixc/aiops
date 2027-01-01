@@ -17,7 +17,7 @@
 3. 笔记左侧目录栏可用 ☰ 按钮收起 / 展开（与 SSH 终端主机栏一致；Web 记住状态）。
 4. 笔记支持 Ctrl+C 复制、Ctrl+X 剪切、Ctrl+V 粘贴；输入或粘贴的网址（http / https / www.）自动识别为可点击链接，点击经 `POST /api/open-url` 在默认浏览器打开（仅允许 http / https），右键菜单新增「打开网址」；Markdown 导入导出支持链接。
 5. 主界面「常用工具」内嵌页签（顶部「笔记」右侧；Tk 位于左侧栏「笔记」右侧并排）：可添加程序 / 文件 / 文件夹路径或 CMD 命令（如 `control` 打开控制面板）、选择文件上传或拖拽上传（保存到 `data\quick_tools_files\`，提取原图标，失败显示内置图标），卡片单击打开、右上角 × 删除。
-6. 顶栏模型选择按钮左侧新增「主题」按钮：默认主题 / 黑夜主机（`#0f1419`）/ 护眼主题（`#e9e2cf`）/ 墨水主题（`#f1f1f1`）四套配色，所有界面含弹窗统一换色并持久化到 `ui_state.json` 的 `theme`；墨水主题下笔记文字 / 背景强制黑白（`#111111` / `#ffffff`）、代码块浅灰、图片灰度，原文字颜色 / 背景色数据不丢失（未编辑保存保留原内容，切回其它主题恢复原色）。
+6. 顶栏模型选择按钮左侧新增「主题」按钮：默认主题 / 黑夜主题（`#0f1419`）/ 护眼主题（`#e9e2cf`）/ 墨水主题（`#f1f1f1`）四套配色，所有界面含弹窗统一换色并持久化到 `ui_state.json` 的 `theme`；墨水主题下笔记文字 / 背景强制黑白（`#111111` / `#ffffff`）、代码块浅灰、图片灰度，原文字颜色 / 背景色数据不丢失（未编辑保存保留原内容，切回其它主题恢复原色）。
 
 ### 当前最新产物（dist）
 
@@ -83,10 +83,10 @@
 ### 3.3 Tk 桌面端（`app/desktop/`）
 
 - **`theme.py`**
-  - `THEME_LABELS = {"default":"默认","night":"黑夜主机","eye":"护眼","ink":"墨水"}`；`THEMES` 四套调色板（night bg `#0f1419` panel `#161d24` side `#121920`；eye bg `#e9e2cf` panel `#f6f0df` side `#efe7d3`；ink bg `#f1f1f1` panel `#ffffff` side `#f7f7f7`）；`set_palette / normalize_theme / current_theme`
+  - `THEME_LABELS = {"default":"默认","night":"黑夜主题","eye":"护眼","ink":"墨水"}`；`THEMES` 四套调色板（night bg `#0f1419` panel `#161d24` side `#121920`；eye bg `#e9e2cf` panel `#f6f0df` side `#efe7d3`；ink bg `#f1f1f1` panel `#ffffff` side `#f7f7f7`）；`set_palette / normalize_theme / current_theme`
   - `apply_theme(root, name)` 递归重着色（含 `tk.Toplevel` 弹窗、`Canvas`、`Text` 的 `fg_/bg_` 标签，墨水主题带彩色值收敛为灰度）；`_known_toplevels / out_extra_toplevels`
 - **`controller.py`**
-  - 顶栏：`self.theme_btn = PillButton(right_box, self._theme_button_text(), ...)`，打包在 `self.model_pill` 之后 `pack(side="right")`（模型按钮左侧）；按钮文案 `🎨 默认 / 🎨 黑夜主机 / 🎨 护眼 / 🎨 墨水`
+  - 顶栏：`self.theme_btn = PillButton(right_box, self._theme_button_text(), ...)`，打包在 `self.model_pill` 之后 `pack(side="right")`（模型按钮左侧）；按钮文案 `🎨 默认 / 🎨 黑夜主题 / 🎨 护眼 / 🎨 墨水`
   - `open_theme_menu / set_theme(name, persist)`（`apply_theme(self.root, ...)` + `_save_ui_state` 写 `theme` + 刷新 `theme_btn`、`panel_tools`、`notes.refresh_theme()`、已打开弹窗）
   - 侧栏 `rows`：`("🛡 获取客户端", ..., "⚙ 模型设置", ...)`、`("📝 笔记", self.open_notes, "🧰 常用工具", self.open_tools)`、`("⏻ 退出程序", ..., "🧹 清理报告记录", ...)`；`self.side_notes_btn = b1`、`self.side_tools_btn = b2`
   - 内嵌常用工具：`panel_tools`（`panel_holder` 内）、`_ensure_tools_embedded`、`open_tools()`、`switch_tab` 分支 `elif tab == "tools"`；`open_url(url)` 调后端 `POST /api/open-url`（干跑记录 `self._last_opened_url = target` 并 toast「已打开网址：…」）
