@@ -1682,6 +1682,14 @@ namespace WindowsAIAssistant.Native
             // v3.0.36：移除顶部「大字」按钮，仅保留左右侧栏收起按钮的状态高亮
             Require(!Descendants(this).OfType<Button>().Any(b => (b.Text ?? "") == "大字"), "主界面顶部仍残留「大字」按钮");
             RoundedButton rightRounded = (RoundedButton)rightButton;
+            // v3.0.58：小屏 Runner（宽度 < 1140）启动时右栏会自动收起；先归一化为展开状态再验证收起 / 展开高亮切换。
+            if (rightClosed || automaticallyCollapsed)
+            {
+                ToggleRightPanel();
+                await Task.Delay(120);
+            }
+            Require(!rightClosed && !automaticallyCollapsed && rightRounded.SelectedStyle == false,
+                "右栏默认展开状态或按钮白色底色异常");
             bool rightBefore = rightClosed;
             ToggleRightPanel();
             await Task.Delay(120);
