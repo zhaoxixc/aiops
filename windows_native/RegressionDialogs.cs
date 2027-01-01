@@ -1700,6 +1700,7 @@ namespace WindowsAIAssistant.Native
             Require(!Descendants(this).OfType<Button>().Any(b => (b.Text ?? "") == "大字"), "主界面顶部仍残留「大字」按钮");
             RoundedButton rightRounded = (RoundedButton)rightButton;
             // v3.0.58：小屏 Runner（宽度 < 1140）启动时右栏会自动收起；先归一化为展开状态再验证收起 / 展开高亮切换。
+            bool rightWasAutoCollapsed = automaticallyCollapsed;
             if (rightClosed || automaticallyCollapsed)
             {
                 ToggleRightPanel();
@@ -1715,6 +1716,12 @@ namespace WindowsAIAssistant.Native
             await Task.Delay(120);
             Require(rightClosed == rightBefore && rightRounded.SelectedStyle == (rightClosed || automaticallyCollapsed), "右栏重新展开后按钮未恢复白色底色");
             log("PASS 顶部切换按钮：已移除「大字」按钮，侧栏收起开启时高亮、关闭后恢复白色底色");
+            // v3.0.58：小屏 Runner 上测试归一化展开右栏后恢复自动收起状态，避免后续内嵌页（SSH 等）被手动展开的右栏压缩到不可用宽度
+            if (rightWasAutoCollapsed)
+            {
+                UpdateResponsive();
+                await Task.Delay(120);
+            }
             // 回归：圆角下拉菜单反复展开/收起必须复用同一个 ContextMenuStrip，不能在 Closed 事件里 Dispose（会抛 ObjectDisposedException）。
             RoundedDropDown groupDrop = Descendants(this).OfType<RoundedDropDown>().FirstOrDefault(d => d.AccessibleName == "设备分组筛选");
             Require(groupDrop != null && groupDrop.Count >= 2, "主界面缺少分组筛选圆角下拉或选项为空");
