@@ -101,6 +101,7 @@
 - **操作系统**：Windows 10 / 11（x64）
 - **运行环境**：Python 3.10+（仅源码运行需要）、Windows 自带 PowerShell 5.1；无需 `pip install` 任何运行时依赖
 - **仓库说明**：本仓库只包含源码、构建脚本与测试；`data/`、`build/`、`dist/` 已通过 `.gitignore` 排除（运行数据可能含 API Key 与配对码，安装包与构建产物体积较大）。可执行成品请自行构建，或向作者获取。
+- **当前本地构建产物**：`dist\` 已生成原生安装器 `Windows AI助手-Setup-3.0.58.exe`、Tk 免安装版 / 快速启动版、独立客户端与 WebView2 安装器，并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`（当前未做 Authenticode 签名，分发前请核对 SHA256 清单）；`dist\` 属于本地构建输出，不纳入 Git。
 
 ### 方式一：原生管理端（推荐，v3.0.58）
 
@@ -195,7 +196,7 @@ python tools\sync_opencode_config.py --provider <provider> --model <model>
 - **数据可靠性与完整性**：`state.ensure_schema()` 升级到 schema v3（v2 → v3 迁移把操作记录 / 按主机历史 / 审计日志导入 SQLite 索引 `data/itexe.db`，迁移前自动创建数据备份并记录迁移历史）；`app/data_backup.py` 提供数据目录 ZIP 备份 / 列表 / SHA256 校验还原（`GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`），三端数据维护弹窗可查看备份、立即备份、校验还原并配置自动定期备份；审计日志使用 HMAC-SHA256 哈希链（密钥经 DPAPI 保存于 `data/remote_audit_chain_key.dat`，兼容旧 SHA-256 记录，`verify_chain()` 检测篡改、删除与截断）并支持定期导出锚点（`data/audit_anchors/`、`POST /api/remote/audit/anchor`）；操作记录清理前自动归档到 `data/archive/fixes_archive.jsonl`；
 - **提示词约束**：系统提示明确要求「先取证再下结论、禁止声称已执行、一个方案只解决一个独立故障、不重启 / 不删个人文件」。
 
-> 安全边界说明：只读保护是命令模式黑名单 + 只读白名单的**尽力防护**，并不是安全沙箱；局域网远程协助优先使用 v3 传输加密（回退 v2 时仅 HMAC 签名、不加密正文），定位为内网工具，跨网段或公网使用建议配合 VPN 并设置高强度随机配对码；本地 HTTP 仅监听 `127.0.0.1`，由会话令牌、Host / Origin 校验与安全响应头保护。
+> 安全边界说明：只读保护是命令模式黑名单 + 只读白名单的**尽力防护**，并不是安全沙箱；局域网远程协助默认使用 v4 AES-256-GCM 加密（兼容 v3 加密与 v2 旧协议；回退 v2 时仅 HMAC 签名、不加密正文，可在设置中禁止回退 v2），定位为内网工具，跨网段或公网使用建议配合 VPN 并设置高强度随机配对码；本地 HTTP 仅监听 `127.0.0.1`，由会话令牌、Host / Origin 校验与安全响应头保护。
 
 ---
 
@@ -210,10 +211,11 @@ itexe/
 │  ├─ tools.py / probes.py  # 只读工具、系统只读探测、run_readonly_query 保护
 │  ├─ checks.py / hostinfo.py / fixes.py / report.py / state.py
 │  ├─ remote.py / remote_crypto.py / devices.py / audit.py / agent_bundle.py
-│  ├─ data_backup.py        # 数据目录 ZIP 备份 / 校验还原（含 schema 迁移前自动备份）
+│  ├─ data_backup.py        # 数据目录 ZIP 备份 / 校验还原 / 导入导出（含 schema 迁移前自动备份）
 │  ├─ storage.py / search.py # SQLite 本地存储索引（data/itexe.db）与全局搜索聚合
 │  ├─ ssh_terminal.py / ssh_agent.py / notes.py / quick_tools.py / maintenance.py
-│  ├─ attachments.py / ocr.py / win_ocr.ps1 / secret.py
+│  ├─ attachments.py / ocr.py / win_ocr.ps1 / secret.py / util.py
+│  ├─ design_tokens.json / design_tokens.py # 三端统一设计 token（含密度与语义色）
 │  ├─ desktop/              # Tk 管理端与客户端界面（controller.py、agent.py、theme.py、tray.py 等）
 │  └─ resources/            # host-info.ps1
 ├─ server.py                # 可选 Web 版服务（HTTP + SSE）
@@ -244,8 +246,12 @@ itexe/
 测试默认使用临时数据目录与本地 Mock 模型；桌面端 / 原生端测试需要 Windows 桌面会话（部分会创建真实窗口）。测试通过 `ITEXE_DATA_DIR` 重定向数据目录、`ITEXE_NO_ELEVATE=1` 跳过 UAC 提权（仅测试使用）。
 
 ```bat
-:: 最新版本回归（主题切换颜色根因修复）
-python tests\v3058_test.py
+:: 当前版本重点回归
+python tests\v3058_test.py            :: 主题切换颜色修复、C# 5 / 文档 / 行为探针（14 项）
+python tests\v3058_optimize_test.py   :: v3.0.58 增补项（数据备份 / 审计锚点 / SQLite / 视觉回归等，72 项）
+python tests\security_test.py         :: v4 / v3 加密、v2 回退、本地 API 加固与脱敏（57 项）
+python tests\data_reliability_test.py :: 发布清单、数据备份 / 还原 / schema 迁移、审计 HMAC 链（79 项）
+python tests\performance_test.py      :: 操作记录 / 历史 / 审计性能基准
 
 :: 主要端到端 / 模块测试
 python tests\desktop_test.py           :: Tk 管理端 + 客户端（创建窗口）
@@ -259,12 +265,14 @@ python tests\exe_test.py               :: exe 成品测试（需先打包）
 
 :: 原生管理端回归（需先构建测试宿主）
 python tools\build_native.py --test-host --host-only
+python tests\native_regression.py dialogs
 python tests\native_regression.py functional
+python tools\visual_regression.py compare --candidate build\native-dialog-previews --baseline tests\visual_baselines
 ```
 
-`tests\v3038_test.py` ～ `tests\v3058_test.py` 为各版本特性回归（编码规范、C# 5 语法、禁用词、三端静态锚点与行为探针）；`tests\native_benchmark.py` 与 `tests\native_restore_frames.py` 用于原生性能与窗口恢复画面测试。
+`tests\v3038_test.py` ～ `tests\v3058_test.py` 为各版本特性回归（编码规范、C# 5 语法、禁用词、三端静态锚点与行为探针），`tests\v3058_optimize_test.py` 覆盖 v3.0.58 增补项；`tests\native_benchmark.py` 与 `tests\native_restore_frames.py` 用于原生性能与窗口恢复画面测试；`tests\visual_baselines\` 下有 66 张原生视觉回归基线（含四主题 × 100% / 125% / 150% 矩阵与 175% 缩放）。
 
-**v3.0.58 增补测试与 CI 分层**：`tests\security_test.py`（v3 加密固定向量 / 篡改与重放拒绝 / 旧 v2 回退 / HTTP 安全响应头与 token 校验 / 敏感信息脱敏）、`tests\data_reliability_test.py`（发布元数据与 SHA256 清单 / 数据备份还原 / schema v2 迁移 / 审计哈希链 / 新接口）、`tests\performance_test.py`（操作记录 revision 条件查询与分页 / 历史投影缓存 / 审计大日志与哈希链基准）。统一入口 `python tools\ci.py --layer static|unit|backend|gui|versions|native|webview2|all`（`--list` 查看各层，`--strict` 在缺少 dist 产物时改为失败），GitHub Actions 工作流见 `.github\workflows\ci.yml`（native job 自动安装 `pillow` / `playwright` / `pyinstaller`，干净检出自动生成测试后端并构建客户端，适配 1024×768 小分辨率 Runner）；发布元数据单一数据源 `release_meta.json` 由 `python tools\release_meta.py --check|--write` 同步校验 README / CHANGELOG / 构建指南 / 使用说明，`python tools\release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`（支持 `ITEXE_SIGN_CMD` 可选签名）。
+**v3.0.58 增补测试与 CI 分层**：`tests\security_test.py`（v4 AES-256-GCM / v3 加密固定向量、篡改与重放拒绝、旧 v2 回退、HTTP 安全响应头与 token 校验、敏感信息脱敏）、`tests\data_reliability_test.py`（发布元数据与 SHA256 清单 / 数据备份还原 / schema v2 → v3 迁移 / 审计 HMAC 链 / 新接口）、`tests\performance_test.py`（操作记录 revision 条件查询与分页 / 历史投影缓存 / 审计大日志与哈希链基准）。统一入口 `python tools\ci.py --layer static|unit|backend|gui|versions|native|webview2|all`（`--list` 查看各层，`--strict` 在缺少 dist 产物时改为失败），GitHub Actions 工作流见 `.github\workflows\ci.yml`（static / unit-backend / native / gui-versions / webview2 五个 job；native job 自动安装 `pillow` / `playwright` / `pyinstaller`，干净检出自动生成测试后端并构建客户端，并在 1024×768 小分辨率 Runner 上通过标准测试窗口与缩放探针适配）；发布元数据单一数据源 `release_meta.json` 由 `python tools\release_meta.py --check|--write` 同步校验 README / CHANGELOG / 构建指南 / 使用说明，`python tools\release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`（支持 `ITEXE_SIGN_CMD` 可选签名，当前未签名）。
 
 ---
 
@@ -273,14 +281,15 @@ python tests\native_regression.py functional
 ## 八、已知限制
 
 1. **锁屏 / 安全桌面**：Windows 不允许普通进程截取锁屏或登录界面背后的桌面，`capture_screenshot` 只能得到锁屏画面并提示无法看到桌面内容；无人值守远程排障需要目标已登录且未锁屏。
-2. **远程协助无 TLS**：管理端与客户端之间为局域网明文 NDJSON（定位为内网工具），跨网段或公网使用请配合 VPN；图形化远程桌面远控已在 v3.0.27 移除，交互终端请使用 SSH 终端。
+2. **远程协助仅限局域网 / VPN**：管理端与客户端走直连 TCP，不使用 TLS，而是自研的 v4 AES-256-GCM 加密信封（兼容 v3 加密与 v2 旧协议；回退 v2 时仅 HMAC 签名、不加密正文，可在设置中禁止回退 v2）。没有公网穿透或中继服务，跨网段 / 公网使用请配合 VPN；图形化远程桌面远控已在 v3.0.27 移除，交互终端请使用 SSH 终端。
 3. **只读保护并非沙箱**：`run_readonly_query` 采用关键词 / 模式黑名单 + 只读白名单的尽力防护，不能保证拦截所有变形写法；一切修改仍需人工批准。
 4. **模型能力依赖**：图片理解依赖模型 vision 能力；工具调用依赖 function calling；流式输出依赖 SSE（不支持时自动降级为整段返回）；上下文裁剪使用字符数估算 token，非精确 tokenizer。
-5. **附件格式**：旧版二进制 Office（.doc / .xls / .ppt）与加密 PDF 不能直接提取文本，请另存为现代格式或 PDF；扫描版 PDF 依赖 Windows 内置 OCR（最多前 30 页）。
+5. **附件格式与大小**：单次最多添加 4 个附件（图片 ≤ 8 MB、文档 ≤ 20 MB），也支持剪贴板粘贴；旧版二进制 Office（.doc / .xls / .ppt）与加密 PDF 不能直接提取文本，请另存为现代格式或 PDF；扫描版 PDF 依赖 Windows 内置 OCR（最多前 30 页）。
 6. **自动还原**：依赖模型在方案中给出 `rollback_commands`，未提供时只能按「还原说明」手动处理。
-7. **数字签名**：安装包 / 可执行文件未做 Authenticode 签名，首次运行可能触发 SmartScreen 提示；请确认来源后再运行。
+7. **数字签名**：安装包 / 可执行文件未做 Authenticode 签名，首次运行可能触发 SmartScreen 提示；当前 `dist\release_manifest.json` 也标记为未签名（`signed: false`），分发前请用 `dist\SHA256SUMS.txt` / `release_manifest.json` 核验完整性并确认来源后再运行。
 8. **WebView2 历史壳**：依赖系统 WebView2 Runtime；新功能以原生管理端与 Tk 桌面版为准，WebView2 版为历史 v2.0.2 保留。
 9. **桌面会话依赖**：原生管理端与 WebView2 管理端需要 Windows 桌面会话；无图形会话的服务器环境请使用 Web 版（仅本机访问）。
+10. **PDF 报告导出依赖本机浏览器**：PDF 由本机 Edge / Chrome 无头模式生成；未安装可用浏览器时请改用 Markdown / HTML 导出。
 
 ---
 
@@ -313,6 +322,7 @@ python tests\native_regression.py functional
 - **v3.0.58 / v1.48**：修复主题切换后会话颜色错乱（RichEdit 颜色表去重、`ReplaceThemeColors` 映射、`ChatFeed.contentTheme` 与 `RefreshThemeRtf` 专用换色路径，`ForeColor` setter 不再破坏语义色）；
 - **v3.0.58 设计规范增补**：统一 Design Tokens（`app/design_tokens.json` 唯一数据源，三端语义 token 同步）；正文 13.5px / 行高 1.55、Cascadia Mono / Consolas 等宽代码日志与阅读宽度上限；四主题对比度自动回归（正文 ≥ 4.5:1、关键文字 ≥ 7:1）与墨水主题彩色语义 accent；按钮 / 输入框 / 下拉 / 卡片 / 徽标 / 表格 / 弹窗 / 滚动条统一组件规范与线性图标，状态徽标纯文字胶囊（颜色 + 文字双编码，切换主题实时换色）；150~200ms 主题 / 页签 / 弹层动效并尊重系统「减弱动态效果」；流式输出稳定布局与统一滚动跟随（仅位于底部时跟随，上滚后保持阅读位置）；
 - **v3.0.58 优化增补（第 1、2、13 项）**：原生弹窗新增 `AutoFitDialog` 行高测量与自适应（`SurfaceDialog` 加载时自动修正过小固定行高 / 收紧多余空白），全部弹窗回归接入统一布局健康断言（控件不越界 / 按钮不重叠 / 底部留白）与淡入完成等待；全量视觉回归覆盖四主题 × 100% / 125% / 150% 缩放与 175% 走查，`tools/visual_regression.py` 支持 `--mask` 与 `masks.json` 动态区域掩码，`tests/visual_baselines/` 收录 66 张稳定弹窗截图；数据备份新增还原前差异预览、导出到指定位置 / 外部 ZIP 校验导入 / Web 上传导入 / 删除旧备份、校验状态与搜索 / 标签筛选、自动备份上次 / 下次时间状态与后台周期维护；视觉精细度统一成功 / 失败 / 信息轻提示（原生 `AppToast`、Tk `show_toast(kind)`、Web `toastOk` / `toastErr`）、语义状态胶囊与空状态插画、舒适 / 紧凑密度切换（Design Tokens `density` + Web 主题菜单切换 + 原生 / Tk 密度辅助）；
+- **设备卡片与稳定性修复**：左侧远程设备卡片不再显示「分组：」前缀，直接显示分组名并按可用宽度紧凑展示「分组名 · 加密状态 · MAC」（原生支持悬停查看完整详情，Tk / Web 同步去掉前缀）；同步修复英文系统 Runner 上笔记保存中文乱码（RichTextBox 省略代码页头时按 GBK 解码）、小屏 / 高 DPI 回归适配与 GitHub Actions 稳定性问题，当前 CI 五个 job 全部通过；
 - **v3.0.57**：四套主题会话适配（会话文字对比度适配）、SSH 主机「已连接」徽标、SSH 与 AI 结果区高度可拖动（`ssh_ai_height`）、开发者信息显示版本号；
 - **v3.0.56**：高危修改方案二次确认批准（不再永久禁用，批准时列出命中规则并要求再次确认，记录 `lint_override`）；
 - **v3.0.55 / v3.0.54**：SSH 终端每台主机独立会话；每个主机的 AI 诊断会话独立；
