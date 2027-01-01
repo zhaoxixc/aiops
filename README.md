@@ -82,14 +82,14 @@
 
 ### 6. 笔记与常用工具
 
-- **内嵌笔记**：主界面页签内完成目录 / 笔记管理，支持富文本（加粗、字号、文字 / 背景色、代码块、粘贴图片）、自动保存、版本历史、回收站、标签、最近打开、全文搜索、Markdown 导入导出、独立 HTML 导出（内嵌本地图片）与全部笔记 ZIP 备份；
+- **内嵌笔记**：主界面页签内完成目录 / 笔记管理，支持富文本（加粗、字号、文字 / 背景色、代码块、粘贴图片）、自动保存、版本历史、回收站、标签、最近打开、全文搜索、Markdown 导入导出、独立 HTML 导出（内嵌本地图片）与全部笔记 ZIP 备份；编辑中的未保存内容自动保存为草稿，重新打开时提示恢复 / 丢弃；全局搜索 / 命令面板（Ctrl+K）可跨笔记、设备、操作记录与常用工具搜索并回车跳转；
 - **常用工具**：把程序、文件、URL 或 CMD 命令固定为卡片，支持拖拽上传与排序、分页、编辑、删除与图标提取，数据保存在 `data/quick_tools.json`。
 
 ### 7. 界面、主题与系统集成
 
 - 原生管理端采用三栏布局（诊断设备 + 一键体检 ｜ AI 诊断 / 命令行 / SSH 终端 / 笔记 / 常用工具 ｜ 修改确认与还原 / 操作记录），Direct2D / DirectWrite 自绘；
 - **四套主题**：默认、黑夜主题、护眼、墨水，三端同步、弹窗同步换色，选择写入 `ui_state.json` 并在启动时恢复；右侧修改方案详情与「完整方案」弹窗文字跟随主题 token，黑夜主题下保持可读；
-- **系统托盘**：点击关闭按钮收纳到托盘继续后台运行，左键单击 / 双击或右键菜单恢复，托盘菜单含打开主界面 / 帮助 / 关于 / 退出；管理端单实例，重复启动会唤起已收纳窗口；
+- **系统托盘**：点击关闭按钮收纳到托盘继续后台运行，左键单击 / 双击或右键菜单恢复，托盘菜单含打开主界面 / 帮助 / 关于 / 退出；管理端单实例，重复启动会唤起已收纳窗口；修改方案执行完成 / 失败或一键还原完成 / 失败时弹出系统托盘通知（窗口收纳到托盘或最小化时仍轮询状态）；
 - **运行数据维护**：清理临时文件、旧截图、旧主机信息、旧日志与旧备份，按保留天数 / 最近数量策略轮转；损坏 JSON 自动隔离并给出恢复提示；客户端支持开机自启（默认启用），双击右上角「管理员 / 标准用户」身份徽标打开客户端设置菜单，可管理「信任管理」与「开机自启」开关。
 
 ---
@@ -171,7 +171,7 @@ python tools\sync_opencode_config.py --provider <provider> --model <model>
 
 ### 工作方式
 
-- 管理端与客户端走局域网 TCP 直连，NDJSON RPC：`ping`（心跳）/ `info`（信息与配对码校验）/ `run_json`（只读探测）/ `run_script`（经批准或手动命令）；默认使用 **v3 加密传输**（配对码经 HKDF-SHA256 派生密钥，HMAC-SHA256-CTR 加密请求 / 响应正文并用 HMAC-SHA256 认证标签保护信封头与密文，`app/remote_crypto.py`），遇到仅支持 v2 的旧协助端时自动回退 v2（HMAC 签名 + 时间戳 / nonce 防重放）并在审计中记录 `transport_fallback`；
+- 管理端与客户端走局域网 TCP 直连，NDJSON RPC：`ping`（心跳）/ `info`（信息与配对码校验）/ `run_json`（只读探测）/ `run_script`（经批准或手动命令）；默认使用 **v4 加密传输**（Windows CNG / BCrypt AES-256-GCM 加密请求 / 响应正文并用 GMAC 标签认证信封头与密文，配对码经 HKDF-SHA256 派生密钥，`app/remote_crypto.py`，不可用时回退纯 Python 实现），客户端按 v4 → v3 → v2 协商并缓存对方版本，遇到旧协助端时自动回退 v3 / v2（v2 仅 HMAC 签名 + 时间戳 / nonce 防重放）并在审计中记录 `transport_fallback`；设置项「允许回退 v2」（`config.json → remote.allow_legacy_v2` 或 `ITEXE_REMOTE_REQUIRE_V3=1`）可禁止回退旧协议；
 - 远程方案的执行前快照保存在**管理端** `data/backups/<方案ID>/`，远程操作另有独立审计日志；
 - 每 5 秒心跳探测在线状态；客户端关闭后卡片显示红色「离线」并提供「重连」；主动「断开」后显示橙色「已断开」；配对码变更时提示粘贴新连接信息；
 - 配对码连续输错 5 次仅临时限流该来源 60 秒，可在客户端界面点「解除认证限制」；客户端管理员运行时自动添加临时防火墙规则，退出时移除；
@@ -189,10 +189,10 @@ python tools\sync_opencode_config.py --provider <provider> --model <model>
 - **执行前快照与还原**：批准执行前保存方案、机器信息与设备状态清单；支持 `rollback_commands` 的方案可一键还原（需确认）；
 - **提权透明**：本机标准用户执行修复时经 UAC 提示提权；远程修复权限取决于对方客户端的启动权限，并在设备卡片与命令行提示中明确显示；
 - **数据仅在本机**：桌面端不监听端口；Web 版仅绑定 `127.0.0.1`；配对码不返回给设备列表接口，仅保存在管理端本机 `data/devices.json`；
-- **远程传输加密（v3）**：`app/remote_crypto.py` 使用 HKDF-SHA256 由规范化配对码派生加密 / 认证密钥，HMAC-SHA256-CTR 加密请求与响应正文，Encrypt-then-MAC 认证信封头与密文；Python 客户端 / 协助端与 PowerShell 协助脚本同时兼容 v3 与 v2，`ITEXE_REMOTE_REQUIRE_V3=1` 可禁止回退旧协议；
+- **远程传输加密（v4 AES-256-GCM）**：`app/remote_crypto.py` 优先调用 Windows CNG / BCrypt AES-256-GCM（Python 与 PowerShell 协助端同步支持；纯 Python 实现兜底，`ITEXE_AES_GCM_PURE=1` 可强制），由规范化配对码经 HKDF-SHA256 派生密钥，Encrypt-then-MAC 认证信封头与密文；客户端按 v4 → v3 → v2 协商并缓存对方版本，兼容旧版 v3 / v2，回退由设置项「允许回退 v2」控制（`ITEXE_REMOTE_REQUIRE_V3=1` 同样禁止回退），设备卡片与审计弹窗显示传输加密状态；
 - **本地 API 加固**：`server.py` 所有 JSON / 文本 / 文件 / SSE 响应统一附加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Cross-Origin-Resource-Policy`、`Cross-Origin-Opener-Policy` 与 `Permissions-Policy`，HTML 页面始终应用严格 CSP；拒绝 `Sec-Fetch-Site: cross-site`、非法 Host / Origin 与缺少会话令牌的浏览器请求；桌面模式要求随机 `X-ITEXE-Token` + `127.0.0.1` Host；Web 模式令牌可经一次性链接换取 HttpOnly + SameSite=Strict Cookie；
 - **敏感信息脱敏**：`app/secret.py` 的 `redact_text` / `redact_record` / `redact_obj` 覆盖 Bearer、`api_key` / `token` / `password` 键值、URL 查询参数、`X-ITEXE-Token`、`itexe_web_session` 与 `sk-` 密钥，并统一应用于远程审计、协助端审计、操作输出与 HTTP 错误；配置中的 API Key 与 SSH 密码使用 Windows DPAPI 加密落盘；
-- **数据可靠性与完整性**：`state.ensure_schema()` 升级到 schema v2（迁移前自动创建数据备份并记录迁移历史）；`app/data_backup.py` 提供数据目录 ZIP 备份 / 列表 / SHA256 校验还原（`GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`）；审计日志附带 SHA-256 哈希链（`verify_chain()` 检测篡改、删除与截断）；操作记录清理前自动归档到 `data/archive/fixes_archive.jsonl`；
+- **数据可靠性与完整性**：`state.ensure_schema()` 升级到 schema v3（v2 → v3 迁移把操作记录 / 按主机历史 / 审计日志导入 SQLite 索引 `data/itexe.db`，迁移前自动创建数据备份并记录迁移历史）；`app/data_backup.py` 提供数据目录 ZIP 备份 / 列表 / SHA256 校验还原（`GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`），三端数据维护弹窗可查看备份、立即备份、校验还原并配置自动定期备份；审计日志使用 HMAC-SHA256 哈希链（密钥经 DPAPI 保存于 `data/remote_audit_chain_key.dat`，兼容旧 SHA-256 记录，`verify_chain()` 检测篡改、删除与截断）并支持定期导出锚点（`data/audit_anchors/`、`POST /api/remote/audit/anchor`）；操作记录清理前自动归档到 `data/archive/fixes_archive.jsonl`；
 - **提示词约束**：系统提示明确要求「先取证再下结论、禁止声称已执行、一个方案只解决一个独立故障、不重启 / 不删个人文件」。
 
 > 安全边界说明：只读保护是命令模式黑名单 + 只读白名单的**尽力防护**，并不是安全沙箱；局域网远程协助优先使用 v3 传输加密（回退 v2 时仅 HMAC 签名、不加密正文），定位为内网工具，跨网段或公网使用建议配合 VPN 并设置高强度随机配对码；本地 HTTP 仅监听 `127.0.0.1`，由会话令牌、Host / Origin 校验与安全响应头保护。
@@ -211,6 +211,7 @@ itexe/
 │  ├─ checks.py / hostinfo.py / fixes.py / report.py / state.py
 │  ├─ remote.py / remote_crypto.py / devices.py / audit.py / agent_bundle.py
 │  ├─ data_backup.py        # 数据目录 ZIP 备份 / 校验还原（含 schema 迁移前自动备份）
+│  ├─ storage.py / search.py # SQLite 本地存储索引（data/itexe.db）与全局搜索聚合
 │  ├─ ssh_terminal.py / ssh_agent.py / notes.py / quick_tools.py / maintenance.py
 │  ├─ attachments.py / ocr.py / win_ocr.ps1 / secret.py
 │  ├─ desktop/              # Tk 管理端与客户端界面（controller.py、agent.py、theme.py、tray.py 等）
@@ -223,8 +224,8 @@ itexe/
 ├─ web/                     # Web 版前端（index.html / styles.css / app.js）
 ├─ remote_agent/            # PowerShell 版协助端（备用）
 ├─ packaging/               # Inno Setup 脚本与安装 / 卸载脚本
-├─ tools/                   # 构建、打包、版本同步、发布元数据 / SHA256 清单、CI 分层入口（ci.py）
-├─ tests/                   # 自动化回归测试（含 security / data_reliability / performance）
+├─ tools/                   # 构建、打包、版本同步、发布元数据 / SHA256 清单、视觉回归比对（visual_regression.py）、CI 分层入口（ci.py）
+├─ tests/                   # 自动化回归测试（含 security / data_reliability / performance；visual_baselines 为视觉回归基线截图）
 ├─ .github/workflows/ci.yml # GitHub Actions 分层 CI（static / unit+backend / native / gui+versions / webview2）
 ├─ release_meta.json        # 发布元数据单一数据源（版本、安装包名、WebView2 版本与增补说明）
 ├─ version.json             # 版本单一来源：native 3.0.58 / app 1.48
@@ -308,6 +309,7 @@ python tests\native_regression.py functional
 - **v3.0.58 安全与可靠性增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）**：远程协助新增 v3 传输加密（HKDF-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC，兼容旧 v2 自动回退）；本地 HTTP 服务统一安全响应头与跨站 / 回源校验，日志 / 审计 / 操作输出统一脱敏；发布元数据单一数据源 `release_meta.json` 并同步校验 README / CHANGELOG / 指南 / 使用说明，生成发布 SHA256 清单；数据 schema 迁移前自动备份 + 数据目录 ZIP 备份 / 恢复 + 审计日志哈希链完整性校验；操作记录 revision 条件轮询与历史投影缓存 / 分页 / 归档，CI 分层（静态 / 单元 / 后端 / GUI / 原生 / WebView2）。
 <!-- RELEASE_META:END -->
 
+- **v3.0.58 优化推进增补（第 1、3、4、5、7 项）**：远程传输升级 Windows CNG AES-256-GCM（v4 协议，兼容 v3 / v2，可设置是否允许回退 v2，设备卡片显示加密状态）；原生 / Tk / Web 数据维护弹窗新增数据备份 / 还原界面与自动定期备份，审计弹窗新增导出锚点与允许回退 v2 开关；审计哈希链改为 HMAC-SHA256（DPAPI 密钥保护）并支持定期导出锚点；操作记录 / 按主机历史 / 审计日志迁入 SQLite（`data/itexe.db`，schema v3）；笔记草稿恢复、Ctrl+K 全局搜索 / 命令面板、托盘完成通知、125% / 150% 缩放与多显示器适配及视觉回归基线比对；
 - **v3.0.58 / v1.48**：修复主题切换后会话颜色错乱（RichEdit 颜色表去重、`ReplaceThemeColors` 映射、`ChatFeed.contentTheme` 与 `RefreshThemeRtf` 专用换色路径，`ForeColor` setter 不再破坏语义色）；
 - **v3.0.58 设计规范增补**：统一 Design Tokens（`app/design_tokens.json` 唯一数据源，三端语义 token 同步）；正文 13.5px / 行高 1.55、Cascadia Mono / Consolas 等宽代码日志与阅读宽度上限；四主题对比度自动回归（正文 ≥ 4.5:1、关键文字 ≥ 7:1）与墨水主题彩色语义 accent；按钮 / 输入框 / 下拉 / 卡片 / 徽标 / 表格 / 弹窗 / 滚动条统一组件规范与线性图标，状态徽标纯文字胶囊（颜色 + 文字双编码，切换主题实时换色）；150~200ms 主题 / 页签 / 弹层动效并尊重系统「减弱动态效果」；流式输出稳定布局与统一滚动跟随（仅位于底部时跟随，上滚后保持阅读位置）；
 - **v3.0.57**：四套主题会话适配（会话文字对比度适配）、SSH 主机「已连接」徽标、SSH 与 AI 结果区高度可拖动（`ssh_ai_height`）、开发者信息显示版本号；

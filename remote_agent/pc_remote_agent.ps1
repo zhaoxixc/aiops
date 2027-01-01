@@ -341,6 +341,236 @@ function New-V3Response {
   return @{ v = 3; id = $ReqId; ek = $ekHex; box = $box; tag = $tag }
 }
 
+# ---- 安全协议 v4：Windows CNG / BCrypt AES-256-GCM（与 app/remote_crypto.py v4 信封格式一致）
+$script:AesGcmSource = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class ItexeAesGcm
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AuthInfo
+    {
+        public uint cbSize;
+        public uint dwInfoVersion;
+        public IntPtr pbNonce;
+        public uint cbNonce;
+        public IntPtr pbAuthData;
+        public uint cbAuthData;
+        public IntPtr pbTag;
+        public uint cbTag;
+        public IntPtr pbMacContext;
+        public uint cbMacContext;
+        public uint cbAAD;
+        public ulong cbData;
+        public uint dwFlags;
+    }
+
+    [DllImport("bcrypt.dll", CharSet = CharSet.Unicode)]
+    private static extern uint BCryptOpenAlgorithmProvider(out IntPtr phAlgorithm, string pszAlgId, string pszImplementation, uint dwFlags);
+
+    [DllImport("bcrypt.dll", CharSet = CharSet.Unicode)]
+    private static extern uint BCryptSetProperty(IntPtr hObject, string pszProperty, IntPtr pbInput, uint cbInput, uint dwFlags);
+
+    [DllImport("bcrypt.dll", CharSet = CharSet.Unicode)]
+    private static extern uint BCryptGetProperty(IntPtr hObject, string pszProperty, byte[] pbOutput, uint cbOutput, out uint pcbResult, uint dwFlags);
+
+    [DllImport("bcrypt.dll")]
+    private static extern uint BCryptGenerateSymmetricKey(IntPtr hAlgorithm, out IntPtr phKey, IntPtr pbKeyObject, uint cbKeyObject, IntPtr pbSecret, uint cbSecret, uint dwFlags);
+
+    [DllImport("bcrypt.dll")]
+    private static extern uint BCryptEncrypt(IntPtr hKey, IntPtr pbInput, uint cbInput, ref AuthInfo pPaddingInfo, IntPtr pbIV, uint cbIV, IntPtr pbOutput, uint cbOutput, out uint pcbResult, uint dwFlags);
+
+    [DllImport("bcrypt.dll")]
+    private static extern uint BCryptDecrypt(IntPtr hKey, IntPtr pbInput, uint cbInput, ref AuthInfo pPaddingInfo, IntPtr pbIV, uint cbIV, IntPtr pbOutput, uint cbOutput, out uint pcbResult, uint dwFlags);
+
+    [DllImport("bcrypt.dll")]
+    private static extern uint BCryptDestroyKey(IntPtr hKey);
+
+    [DllImport("bcrypt.dll")]
+    private static extern uint BCryptCloseAlgorithmProvider(IntPtr hAlgorithm, uint dwFlags);
+
+    private static IntPtr CopyBytes(byte[] data)
+    {
+        int n = (data == null) ? 0 : data.Length;
+        IntPtr p = Marshal.AllocHGlobal(n > 0 ? n : 1);
+        if (n > 0) Marshal.Copy(data, 0, p, n);
+        return p;
+    }
+
+    private static byte[] Run(bool encrypt, byte[] key, byte[] nonce, byte[] input, byte[] aad, byte[] tagIn, out byte[] tagOut)
+    {
+        tagOut = null;
+        IntPtr hAlg = IntPtr.Zero;
+        IntPtr hKey = IntPtr.Zero;
+        IntPtr pKeyObj = IntPtr.Zero;
+        IntPtr pKey = IntPtr.Zero;
+        IntPtr pNonce = IntPtr.Zero;
+        IntPtr pAad = IntPtr.Zero;
+        IntPtr pIn = IntPtr.Zero;
+        IntPtr pOut = IntPtr.Zero;
+        IntPtr pTag = IntPtr.Zero;
+        IntPtr pMode = IntPtr.Zero;
+        try
+        {
+            uint st = BCryptOpenAlgorithmProvider(out hAlg, "AES", null, 0);
+            if (st != 0) throw new Exception("BCryptOpenAlgorithmProvider failed: " + st.ToString("x8"));
+            pMode = Marshal.StringToHGlobalUni("ChainingModeGCM");
+            st = BCryptSetProperty(hAlg, "ChainingMode", pMode, 32, 0);
+            if (st != 0) throw new Exception("BCryptSetProperty failed: " + st.ToString("x8"));
+            byte[] lenBuf = new byte[4];
+            uint written = 0;
+            st = BCryptGetProperty(hAlg, "ObjectLength", lenBuf, 4, out written, 0);
+            if (st != 0) throw new Exception("BCryptGetProperty failed: " + st.ToString("x8"));
+            int objLen = BitConverter.ToInt32(lenBuf, 0);
+            pKeyObj = Marshal.AllocHGlobal(objLen);
+            pKey = CopyBytes(key);
+            st = BCryptGenerateSymmetricKey(hAlg, out hKey, pKeyObj, (uint)objLen, pKey, (uint)key.Length, 0);
+            if (st != 0) throw new Exception("BCryptGenerateSymmetricKey failed: " + st.ToString("x8"));
+            pNonce = CopyBytes(nonce);
+            int aadLen = (aad == null) ? 0 : aad.Length;
+            if (aadLen > 0) pAad = CopyBytes(aad);
+            int n = (input == null) ? 0 : input.Length;
+            pIn = CopyBytes(input);
+            pOut = Marshal.AllocHGlobal(n > 0 ? n : 1);
+            pTag = Marshal.AllocHGlobal(16);
+            byte[] tagBuf = new byte[16];
+            if (tagIn != null && tagIn.Length >= 16) Buffer.BlockCopy(tagIn, 0, tagBuf, 0, 16);
+            Marshal.Copy(tagBuf, 0, pTag, 16);
+            AuthInfo info = new AuthInfo();
+            info.cbSize = (uint)Marshal.SizeOf(typeof(AuthInfo));
+            info.dwInfoVersion = 1;
+            info.pbNonce = pNonce;
+            info.cbNonce = (uint)nonce.Length;
+            info.pbAuthData = pAad;
+            info.cbAuthData = (uint)aadLen;
+            info.pbTag = pTag;
+            info.cbTag = 16;
+            uint result = 0;
+            if (encrypt)
+                st = BCryptEncrypt(hKey, pIn, (uint)n, ref info, IntPtr.Zero, 0, pOut, (uint)n, out result, 0);
+            else
+                st = BCryptDecrypt(hKey, pIn, (uint)n, ref info, IntPtr.Zero, 0, pOut, (uint)n, out result, 0);
+            if (st != 0) return null;
+            byte[] output = new byte[result];
+            if (result > 0) Marshal.Copy(pOut, output, 0, (int)result);
+            tagBuf = new byte[16];
+            Marshal.Copy(pTag, tagBuf, 0, 16);
+            tagOut = tagBuf;
+            return output;
+        }
+        finally
+        {
+            if (hKey != IntPtr.Zero) BCryptDestroyKey(hKey);
+            if (hAlg != IntPtr.Zero) BCryptCloseAlgorithmProvider(hAlg, 0);
+            if (pKeyObj != IntPtr.Zero) Marshal.FreeHGlobal(pKeyObj);
+            if (pKey != IntPtr.Zero) Marshal.FreeHGlobal(pKey);
+            if (pNonce != IntPtr.Zero) Marshal.FreeHGlobal(pNonce);
+            if (pAad != IntPtr.Zero) Marshal.FreeHGlobal(pAad);
+            if (pIn != IntPtr.Zero) Marshal.FreeHGlobal(pIn);
+            if (pOut != IntPtr.Zero) Marshal.FreeHGlobal(pOut);
+            if (pTag != IntPtr.Zero) Marshal.FreeHGlobal(pTag);
+            if (pMode != IntPtr.Zero) Marshal.FreeHGlobal(pMode);
+        }
+    }
+
+    public static byte[] Encrypt(byte[] key, byte[] nonce, byte[] plain, byte[] aad, out byte[] tag)
+    {
+        return Run(true, key, nonce, plain, aad, null, out tag);
+    }
+
+    public static byte[] Decrypt(byte[] key, byte[] nonce, byte[] cipher, byte[] tag, byte[] aad)
+    {
+        byte[] ignored;
+        return Run(false, key, nonce, cipher, aad, tag, out ignored);
+    }
+}
+'@
+$script:AesGcmReady = $false
+try {
+  if (-not ('ItexeAesGcm' -as [type])) { Add-Type -TypeDefinition $script:AesGcmSource -Language CSharp -ErrorAction Stop }
+  $script:AesGcmReady = $true
+} catch { $script:AesGcmReady = $false }
+
+function Get-V4DerivedKey {
+  param([byte[]]$Ikm, [string]$Info)
+  $salt = [Text.Encoding]::ASCII.GetBytes('itexe-remote-v4')
+  $prk = Get-HmacSha256Bytes -Key $salt -Data $Ikm
+  $ib = [Text.Encoding]::ASCII.GetBytes($Info)
+  $msg = New-Object byte[] ($ib.Length + 1)
+  [Array]::Copy($ib, 0, $msg, 0, $ib.Length)
+  $msg[$ib.Length] = 1
+  return ,(Get-HmacSha256Bytes -Key $prk -Data $msg)
+}
+$script:V4ReqKey = $null
+$script:V4RespKey = $null
+if ($script:AesGcmReady) {
+  try {
+    $ikm4 = [Text.Encoding]::ASCII.GetBytes($script:ExpectedCode)
+    $script:V4ReqKey = Get-V4DerivedKey -Ikm $ikm4 -Info 'itexe-remote-v4/request'
+    $script:V4RespKey = Get-V4DerivedKey -Ikm $ikm4 -Info 'itexe-remote-v4/response'
+  } catch { $script:V4ReqKey = $null; $script:V4RespKey = $null }
+}
+
+function Test-V4Request {
+  param($Req)
+  $out = @{ ok = $false; error = '请求格式错误'; params = @{}; method = ''; client_id = ''; req_id = ''; v = 4 }
+  try {
+    $out.req_id = [string]$Req.id
+    if ($null -eq $script:V4ReqKey -or $null -eq $script:V4RespKey) { $out.error = '请求校验失败'; return $out }
+    $ver = 0
+    try { $ver = [int]$Req.v } catch {}
+    if ($ver -ne 4) { $out.error = '协议版本错误'; return $out }
+    $ts = [int64]0
+    try { $ts = [int64]$Req.ts } catch { $out.error = '请求时间戳无效'; return $out }
+    $nonce = ([string]$Req.nonce).ToLower()
+    $cid = ([string]$Req.client_id).ToLower()
+    $iv = ([string]$Req.iv).ToLower()
+    $box = [string]$Req.box
+    $tag = ([string]$Req.tag).ToLower()
+    if ($nonce -notmatch '^[0-9a-f]{32}$' -or $cid -notmatch '^[0-9a-f]{32}$' -or $iv -notmatch '^[0-9a-f]{24}$') { $out.error = '请求标识格式错误'; return $out }
+    if ($tag -notmatch '^[0-9a-f]{32}$' -or -not $box) { $out.error = '请求签名无效'; return $out }
+    try { $cipher = [Convert]::FromBase64String($box) } catch { $out.error = '请求参数格式错误'; return $out }
+    $aadText = (@('itexe-remote-v4', $out.req_id, [string]$ts, $nonce, $cid) -join "`n")
+    $aad = [Text.Encoding]::UTF8.GetBytes($aadText)
+    $plain = [ItexeAesGcm]::Decrypt([byte[]]$script:V4ReqKey, [byte[]](Get-HexBytes $iv), [byte[]]$cipher, [byte[]](Get-HexBytes $tag), [byte[]]$aad)
+    if ($null -eq $plain) { $out.error = '配对码错误或请求签名无效'; return $out }
+    $body = $null
+    try { $body = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($plain)) } catch { $body = $null }
+    if ($null -eq $body) { $out.error = '请求参数格式错误'; return $out }
+    $nowEpoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ([Math]::Abs($nowEpoch - $ts) -gt 300) { $out.error = '请求时间戳已过期（请校准双方电脑时间）'; return $out }
+    if ($script:Nonces.ContainsKey($nonce) -and [double]$script:Nonces[$nonce] -gt $nowEpoch) { $out.error = '请求已过期或重复（防重放校验未通过）'; return $out }
+    $script:Nonces[$nonce] = ($nowEpoch + 600)
+    if ($script:Nonces.Count -gt 2000) {
+      foreach ($k in @($script:Nonces.Keys)) { if ([double]$script:Nonces[$k] -le $nowEpoch) { $script:Nonces.Remove($k) } }
+    }
+    $parsedParams = $body.params
+    if ($null -eq $parsedParams) { $parsedParams = [pscustomobject]@{} }
+    $out.params = $parsedParams
+    $out.method = [string]$body.method
+    $out.client_id = $cid
+    $out.ok = $true
+    $out.error = ''
+  } catch { $out.error = '请求校验失败' }
+  return $out
+}
+
+function New-V4Response {
+  param([string]$ReqId, $Obj)
+  if ($null -eq $script:V4RespKey -or -not $script:AesGcmReady) { return $null }
+  try {
+    $json = ConvertTo-Json -InputObject $Obj -Depth 6 -Compress
+    $iv = New-Object byte[] 12
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($iv)
+    $aad = [Text.Encoding]::UTF8.GetBytes((@('itexe-remote-v4-resp', $ReqId) -join "`n"))
+    $tag = [byte[]]$null
+    $ct = [ItexeAesGcm]::Encrypt([byte[]]$script:V4RespKey, [byte[]]$iv, [Text.Encoding]::UTF8.GetBytes([string]$json), [byte[]]$aad, [ref]$tag)
+    if ($null -eq $ct) { return $null }
+    return @{ v = 4; id = $ReqId; iv = (ConvertTo-HexStr $iv); box = [Convert]::ToBase64String($ct); tag = (ConvertTo-HexStr $tag) }
+  } catch { return $null }
+}
+
 if ($norm.Length -eq 12) { $codeDisplay = $norm.Substring(0,4) + '-' + $norm.Substring(4,4) + '-' + $norm.Substring(8,4) }
 elseif ($norm.Length -eq 8) { $codeDisplay = $norm.Substring(0,4) + '-' + $norm.Substring(4,4) }
 else { $codeDisplay = $norm }
@@ -407,7 +637,7 @@ $lines.Add('------------------------------------------------------------')
 $lines.Add('  提示：对方连接后只能先做只读检查；任何修改都需要对方在')
 $lines.Add('        界面上点击「批准并执行」后才会在本机执行。')
 $lines.Add('        用完后关闭本窗口或按 Ctrl+C 即可结束协助。')
-$lines.Add('  安全保护：请求支持 v3 加密传输（HKDF + HMAC-SHA256-CTR + 认证标签）；')
+$lines.Add('  安全保护：请求支持 v4 加密传输（AES-256-GCM，首选）与 v3 加密传输（HKDF + HMAC-SHA256-CTR）；')
 $lines.Add('            兼容 v2 HMAC-SHA256 签名 + 时间戳/nonce 防重放；')
 $lines.Add('            首次连接默认直接连接，校验配对码签名通过后自动放行。')
 $lines.Add('============================================================')
@@ -456,7 +686,10 @@ __BODY__
 function Send-Response {
   param($Stream, $Obj)
   $payload = $Obj
-  if ($script:ConnV3) {
+  if ($script:ConnV4) {
+    $envObj = New-V4Response -ReqId ([string]$script:ConnReqId) -Obj $Obj
+    if ($null -ne $envObj) { $payload = $envObj }
+  } elseif ($script:ConnV3) {
     $envObj = New-V3Response -ReqId ([string]$script:ConnReqId) -Obj $Obj
     if ($null -ne $envObj) { $payload = $envObj }
   }
@@ -506,6 +739,7 @@ function Start-ChildJob {
 $failCount = 0
 $script:StartedAt = Get-Date
 $script:ConnV3 = $false
+$script:ConnV4 = $false
 $script:ConnReqId = ''
 Write-Host ''
 Write-Host '等待 Windows AI助手-管理端连接…（保持本窗口开启）' -ForegroundColor DarkGray
@@ -515,6 +749,7 @@ try {
     $client = $listener.AcceptTcpClient()
     try {
       $script:ConnV3 = $false
+      $script:ConnV4 = $false
       $script:ConnReqId = ''
       $client.ReceiveTimeout = 15000
       $client.SendTimeout = 60000
@@ -527,9 +762,10 @@ try {
       if ($null -eq $req) { Send-Response -Stream $stream -Obj @{ ok = $false; error = '请求格式错误' }; continue }
       $reqVer = 0
       try { $reqVer = [int]$req.v } catch {}
-      if ($reqVer -eq 3) { $auth = Test-V3Request $req } else { $auth = Test-SignedRequest $req }
+      if ($reqVer -eq 4) { $auth = Test-V4Request $req } elseif ($reqVer -eq 3) { $auth = Test-V3Request $req } else { $auth = Test-SignedRequest $req }
       $respId = [string]$auth.req_id
-      if ($auth.ok -and $reqVer -eq 3) { $script:ConnV3 = $true; $script:ConnReqId = $respId }
+      if ($auth.ok -and $reqVer -eq 4 -and $script:AesGcmReady) { $script:ConnV4 = $true; $script:ConnV3 = $false; $script:ConnReqId = $respId }
+      if ($auth.ok -and $reqVer -eq 3) { $script:ConnV3 = $true; $script:ConnV4 = $false; $script:ConnReqId = $respId }
       if (-not $auth.ok) {
         $failCount++
         Send-Response -Stream $stream -Obj @{ id = $respId; ok = $false; error = [string]$auth.error }

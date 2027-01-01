@@ -32,10 +32,19 @@ namespace WindowsAIAssistant.Native
             return "在线";
         }
         private static string DeviceCodeHint(Dictionary<string,object> d) { return J.Str(d,"code_type") == "mac" ? "MAC: " + J.Str(d,"code_mac") : J.Str(d,"code_type") == "random" ? "随机配对码" : ""; }
+        // 设备卡片上的传输加密状态（由最近一次成功连接协商出的协议决定）
+        private static string DeviceTransportText(Dictionary<string,object> d)
+        {
+            string t = J.Str(d,"transport").ToLowerInvariant();
+            if (t == "v4") return "加密 v4";
+            if (t == "v3") return "加密 v3";
+            if (t == "v2") return "未加密 v2";
+            return "";
+        }
         private static string ShortOs(string value){var m=Regex.Match(value??"",@"Windows[-\s]?(\d+)",RegexOptions.IgnoreCase);return m.Success?"Windows "+m.Groups[1].Value:value??"";}
         private static bool MatchDevice(Dictionary<string,object> d, string query)
         {
-            string hay = String.Join(" ", new[]{"name","host","port","hostname","os","user","group_name","code_mac","id","code_type"}.Select(k=>J.Str(d,k))) + " " + J.Str(d,"code_mac").Replace(":","") + " " + DeviceCodeHint(d);
+            string hay = String.Join(" ", new[]{"name","host","port","hostname","os","user","group_name","code_mac","id","code_type","transport"}.Select(k=>J.Str(d,k))) + " " + J.Str(d,"code_mac").Replace(":","") + " " + DeviceCodeHint(d) + " " + DeviceTransportText(d);
             return Regex.Split(query.Trim(),@"\s+").All(t => hay.IndexOf(t,StringComparison.OrdinalIgnoreCase)>=0);
         }
 
@@ -63,7 +72,10 @@ namespace WindowsAIAssistant.Native
             foreach(var d in devices)
             {
                 if ((filter!="all" && J.Str(d,"group_id")!=filter) || !MatchDevice(d,query)) continue;
-                string state=DeviceState(d), detail=(J.Str(d,"group_name").Length>0 ? "分组："+J.Str(d,"group_name")+" · " : "")+DeviceCodeHint(d); if(detail.Trim().Length==0) detail=J.Str(d,"os");
+                string state=DeviceState(d), detail=(J.Str(d,"group_name").Length>0 ? "分组："+J.Str(d,"group_name")+" · " : "")+DeviceCodeHint(d);
+                string transportText = DeviceTransportText(d);
+                if (transportText.Length > 0) detail = (detail.Trim().Length > 0 ? detail + " · " : "") + transportText;
+                if(detail.Trim().Length==0) detail=J.Str(d,"os");
                 list.Add(new Card(J.Str(d,"id"),J.Str(d,"name"),J.Str(d,"host")+":"+J.Str(d,"port"),detail,state) { BadgeColor = state=="在线"?Theme.Green:(state=="执行中"?Theme.InfoText:(state=="已断开"?Theme.Amber:Theme.Red)) });
             }
             deviceList.SetCards(list,activeId); deviceCount.Text="诊断设备  ·  "+(query.Trim().Length>0||filter!="all"?"匹配 ":"")+list.Count+" 台";
@@ -94,7 +106,8 @@ namespace WindowsAIAssistant.Native
         {
             var d=ActiveDevice; hostLabel.Text=d==null?J.Str(status,"hostname","本机")+" · 本机":J.Str(d,"name")+" · 远程";
             string stateText = d == null ? "" : DeviceState(d);
-            osLabel.Text=d==null?ShortOs(J.Str(status,"os"))+" · "+(J.Bool(status,"is_admin")?"管理员":"标准用户"):J.Str(d,"host")+":"+J.Str(d,"port")+" · "+stateText;
+            string transportTag = d == null ? "" : DeviceTransportText(d);
+            osLabel.Text=d==null?ShortOs(J.Str(status,"os"))+" · "+(J.Bool(status,"is_admin")?"管理员":"标准用户"):J.Str(d,"host")+":"+J.Str(d,"port")+" · "+stateText+(transportTag.Length>0?" · "+transportTag:"");
             osLabel.ForeColor = d != null && stateText != "在线" ? (stateText == "离线" || stateText == "配对码已变更" || stateText == "对方已移除信任" ? Theme.Red : Theme.Amber) : Theme.Muted;
             string priv = d == null ? ("权限：" + (J.Bool(status,"is_admin")?"管理员":"标准用户（勾选管理员将弹出 UAC）"))
                 : ("权限：" + (J.Bool(d,"elevated") ? "管理员（远程设备当前权限）" : "标准用户（远程设备当前权限）"));
@@ -277,9 +290,45 @@ namespace WindowsAIAssistant.Native
             string status=J.Str(f,"status");return status=="pending"||status=="running"||J.Str(f,"rollback_status")=="running";
         }
         private string fixRevision="";
-        private void ApplyFixes(Dictionary<string,object> result){fixes=J.List(result,"fixes");lastFixJson=J.Dump(result);RenderFixes();}
+        private void ApplyFixes(Dictionary<string,object> result)
+        {
+            var next = J.List(result, "fixes");
+            NotifyFixTransitions(next);
+            fixes = next; lastFixJson = J.Dump(result); RenderFixes();
+        }
+        // v3.0.58 第 7 项：方案执行完成 / 失败、一键还原完成 / 失败时弹出系统托盘通知
+        private void NotifyFixTransitions(List<Dictionary<string,object>> next)
+        {
+            if (fixes == null || fixes.Count == 0 || next == null) return;
+            var before = new Dictionary<string,string>();
+            foreach (var f in fixes) before[J.Str(f,"id")] = J.Str(f,"status") + "|" + J.Str(f,"rollback_status");
+            foreach (var f in next)
+            {
+                string id = J.Str(f,"id"), prev;
+                if (id.Length == 0 || !before.TryGetValue(id, out prev)) continue;
+                if (prev == J.Str(f,"status") + "|" + J.Str(f,"rollback_status")) continue;
+                string title = J.Str(f,"title","修改方案");
+                string status = J.Str(f,"status"), rollback = J.Str(f,"rollback_status");
+                if (status == "done") NotifyTray("修改方案已执行完成", "「" + title + "」执行完成");
+                else if (status == "failed") NotifyTray("修改方案执行失败", "「" + title + "」执行失败，详情见操作记录");
+                else if (rollback == "done") NotifyTray("一键还原已完成", "「" + title + "」已还原");
+                else if (rollback == "failed") NotifyTray("一键还原失败", "「" + title + "」还原失败，详情见操作记录");
+            }
+        }
+        private void NotifyTray(string title, string message)
+        {
+            try
+            {
+                if (tray == null || !tray.Visible) return;
+                tray.ShowBalloonTip(4000, title, message, ToolTipIcon.Info);
+            }
+            catch { }
+        }
         private async Task RefreshFixes(bool force)
         {
+            if(closing)return;
+            // v3.0.58：强制刷新（批准/还原/弹窗操作后）若遇到轮询在途，等待其结束后再拉取，避免被静默丢弃
+            if(fixPolling&&force){for(int i=0;i<100&&fixPolling&&!closing;i++)await Task.Delay(20);}
             if(fixPolling||closing)return;fixPolling=true;
             try
             {

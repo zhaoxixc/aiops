@@ -51,6 +51,8 @@ AGENT_TRUST_PATH = DATA_DIR / "agent_trust.json"
 AGENT_AUDIT_PATH = DATA_DIR / "agent_audit.log"
 PROTOCOL_VERSION = 2
 PROTOCOL_VERSION_V3 = remote_crypto.V3
+PROTOCOL_VERSION_V4 = remote_crypto.V4
+ENCRYPTED_PROTOCOLS = (remote_crypto.V3, remote_crypto.V4)
 TS_TOLERANCE = 300
 NONCE_TTL = 600
 PAIR_TIMEOUT = 120.0
@@ -667,9 +669,9 @@ class AgentCore:
             params = {}
         return True, "", params, method, client_id, req_id
 
-    # ---- 安全协议 v3：加密信封（HKDF-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC）
+    # ---- 安全协议 v3 / v4：加密信封（v4 AES-256-GCM；v3 HKDF-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC）
     def _verify_v3_request(self, req: dict) -> tuple[bool, str, dict, str, str, str]:
-        """校验并解密 v3 加密请求，同时做时间戳与 nonce 防重放校验。"""
+        """校验并解密 v3 / v4 加密请求，同时做时间戳与 nonce 防重放校验。"""
         req_id = str(req.get("id") or "")
         try:
             body = remote_crypto.open_request(self.code, req)
@@ -792,7 +794,7 @@ class AgentCore:
         else:
             lines.append("    说    明：此配对码是随机生成")
         lines.append("------------------------------------------------------------")
-        lines.append("  安全保护：v3 传输加密（HKDF + HMAC-SHA256-CTR + 认证标签），")
+        lines.append("  安全保护：v4 传输加密（AES-256-GCM，首选）、v3 传输加密（HKDF + HMAC-SHA256-CTR + 认证标签），")
         lines.append("        兼容 v2 请求 HMAC-SHA256 签名 + 时间戳/nonce 防重放；")
         lines.append("        首次连接默认直接连接，校验配对码签名通过后自动放行。")
         lines.append("  提示：对方连接后只能先做只读检查；任何修改都需要对方在")
@@ -933,11 +935,19 @@ class AgentCore:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _send(self, stream: socket.socket, obj: dict, *, v3: bool = False, req_id: str = ""):
+    def _send(self, stream: socket.socket, obj: dict, *, v3: bool = False, req_id: str = "",
+              version: int = 0):
         payload = obj
-        if v3:
+        wire = int(version or 0) or (PROTOCOL_VERSION_V3 if v3 else 0)
+        rid = req_id or str(obj.get("id") or "")
+        if wire == PROTOCOL_VERSION_V4:
             try:
-                payload = remote_crypto.seal_response(self.code, req_id or str(obj.get("id") or ""), obj)
+                payload = remote_crypto.seal_response_v4(self.code, rid, obj)
+            except Exception:  # noqa: BLE001
+                payload = obj
+        elif wire == PROTOCOL_VERSION_V3:
+            try:
+                payload = remote_crypto.seal_response(self.code, rid, obj)
             except Exception:  # noqa: BLE001
                 payload = obj
         data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -984,7 +994,7 @@ class AgentCore:
                 wire_version = int(req.get("v") or 0)
             except (TypeError, ValueError):
                 wire_version = 0
-            use_v3 = wire_version == PROTOCOL_VERSION_V3
+            use_v3 = wire_version in ENCRYPTED_PROTOCOLS
             if use_v3:
                 ok, err, params, method, client_id, req_id = self._verify_v3_request(req)
             else:
@@ -1017,8 +1027,11 @@ class AgentCore:
                     "time": datetime.now().strftime("%H:%M:%S"), "port": self.actual_port,
                     "code_type": self.code_type, "mac": self.mac,
                     "paired": status == "allowed", "pair_status": status,
+                    "protocols": [remote_crypto.V4, remote_crypto.V3, remote_crypto.V2],
+                    "transport": ("v%d" % wire_version) if use_v3 else "v2",
                 }
-                self._send(conn, {"id": req_id, "ok": True, "data": data}, v3=use_v3, req_id=req_id)
+                self._send(conn, {"id": req_id, "ok": True, "data": data}, v3=use_v3, req_id=req_id,
+                           version=wire_version)
                 return
 
             # 其他方法首次到达时同样自动配对，保证管理端可直接连接
@@ -1034,7 +1047,7 @@ class AgentCore:
                                   "pair_denied": bool(denied),
                                   "error": ("本机已移除对该管理端的信任，请在客户端「信任管理」中恢复，或更换配对码后重连"
                                             if denied else "配对尚未完成，请重试")},
-                           v3=use_v3, req_id=req_id)
+                           v3=use_v3, req_id=req_id, version=wire_version)
                 return
 
             with self._state_lock:
@@ -1050,7 +1063,8 @@ class AgentCore:
             _touch_trusted(self.code, client_id, peer)
             if not was_connected:
                 self._log(f"管理端已连接（来自 {peer}）")
-                self._audit("connected", client_id=client_id, peer=peer, transport=("v3" if use_v3 else "v2"))
+                self._audit("connected", client_id=client_id, peer=peer,
+                            transport=(("v%d" % wire_version) if use_v3 else "v2"))
             busy = method in ("run_json", "run_script")
             if busy:
                 # 重操作串行执行（与原先顺序处理语义一致），期间不影响 ping / info 即时响应
@@ -1065,6 +1079,8 @@ class AgentCore:
                         "hostname": self.hostname, "user": self.user, "elevated": self.elevated,
                         "time": datetime.now().strftime("%H:%M:%S"), "port": self.actual_port,
                         "code_type": self.code_type, "mac": self.mac,
+                        "protocols": [remote_crypto.V4, remote_crypto.V3, remote_crypto.V2],
+                        "transport": ("v%d" % wire_version) if use_v3 else "v2",
                     }}
                 elif method == "info":
                     resp = {"ok": True, "data": {
@@ -1072,6 +1088,8 @@ class AgentCore:
                         "elevated": self.elevated, "ips": list(self.ips), "port": self.actual_port,
                         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "code_type": self.code_type, "mac": self.mac,
+                        "protocols": [remote_crypto.V4, remote_crypto.V3, remote_crypto.V2],
+                        "transport": ("v%d" % wire_version) if use_v3 else "v2",
                     }}
                 elif method == "run_json":
                     resp = self._do_run_json(params, t0)
@@ -1110,7 +1128,7 @@ class AgentCore:
             resp = dict(resp)
             resp["id"] = req_id
             conn.settimeout(60)
-            self._send(conn, resp, v3=use_v3, req_id=req_id)
+            self._send(conn, resp, v3=use_v3, req_id=req_id, version=wire_version)
         except socket.timeout:
             pass
         except OSError:

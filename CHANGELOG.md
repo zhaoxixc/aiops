@@ -18,6 +18,18 @@
 - **CI 分层与回归测试**：新增 `.github/workflows/ci.yml` 与 `tools/ci.py`，按静态检查 / 单元与后端 / GUI / 原生 / WebView2 分层执行；新增 `tests\security_test.py`、`tests\data_reliability_test.py`、`tests\performance_test.py`，并保持既有版本与功能回归全部通过。
 <!-- RELEASE_META:END -->
 
+### v3.0.58 优化推进增补（第 1、3、4、5、7 项，未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
+
+在 v3.0.58 基础上继续推进五项优化（远程传输升级 Windows CNG AES-256-GCM、数据备份 / 还原三端界面与自动备份、审计 HMAC 链与锚点导出、操作记录 / 按主机历史 / 审计日志迁移 SQLite、笔记草稿 / 全局搜索 / 托盘通知 / 缩放与多显示器视觉回归），版本号与原安装包保持不变（`dist\data\` 真实数据与历史安装包保持不动）：
+
+- **远程传输 AES-256-GCM（v4 协议）**：`app/remote_crypto.py` 改用 Windows CNG / BCrypt AES-256-GCM（不可用时回退纯 Python 实现，`ITEXE_AES_GCM_PURE=1` 强制纯 Python），由规范化配对码经 HKDF-SHA256 派生密钥；v4 信封（`v` / `id` / `ts` / `nonce` / `client_id` / `iv` / `box` / `tag`）加密并认证请求与响应，`open_request` / `open_response` 按协议版本分派；客户端按 v4 → v3 → v2 协商并缓存对方版本，`allow_legacy_v2` 设置项（`config.json → remote.allow_legacy_v2` 或 `ITEXE_REMOTE_REQUIRE_V3=1`）控制是否允许回退 v2，回退记录 `transport_fallback`；PowerShell 协助脚本同步支持 v4；三端设备卡片 / 审计弹窗显示加密状态与「允许回退 v2」开关。
+- **数据备份 / 还原三端界面与自动定期执行**：原生、Tk、Web 数据维护弹窗新增「数据备份…」入口，提供备份列表、立即备份、校验还原确认、自动备份开关与间隔；维护占用统计增加数据备份份数 / 占用，`/api/maintenance` 返回 `data_backups`；`/api/maintenance/policy` 保存 `data_backup_enabled` / `data_backup_interval_hours` / `audit_anchor_interval_hours`，后台按策略自动定期执行数据备份与审计锚点导出；还原前自动创建安全备份并在还原后重建 SQLite 索引。
+- **审计 HMAC 链与锚点导出**：`app/audit.py` 改为 HMAC-SHA256 哈希链（`chain_alg = hmac-sha256-v2`），密钥保存于 `data/remote_audit_chain_key.dat`（DPAPI 保护）；兼容旧 SHA-256 链，密钥不可用时计 `unverified`；`verify_chain()` 返回 `unverified` / `hmac_checked` / `key_fp` / `anchors`；新增 `data/audit_anchors/anchor-*.json` 锚点导出与保留（200 份）、`POST /api/remote/audit/anchor` 与 `GET /api/remote/security`；`remote_audit_chain.json` 纳入数据备份与还原校验。
+- **SQLite 本地存储 / 索引**：新增 `app/storage.py` 管理 `data/itexe.db`（meta / fixes / history / audit_files / audit_events）；JSON 文件（`fixes.json` / `history.json` / `device_history/*.json`）与审计 JSONL 继续作为权威镜像，SQLite 通过文件签名检测外部改动并自动重建索引；数据 schema 升级至 v3（`_migrate_v2_to_v3` → `storage.migrate_to_sqlite()`），数据还原后调用 `storage.rebuild_from_files()`；操作记录、按主机历史与审计日志查询走 SQLite 索引。
+- **笔记草稿恢复、全局搜索（Ctrl+K）与托盘通知**：三端笔记自动保存草稿到 `data/notes/.meta/drafts/`，重新打开含未保存草稿的笔记时提示恢复 / 丢弃，保存、重命名、删除笔记或目录同步清理 / 迁移草稿（`GET/POST /api/notes/draft`、`POST /api/notes/draft/discard`）；新增 `app/search.py` 与 `GET /api/search?q=&limit=` 聚合笔记 / 设备 / 操作记录 / 常用工具（多词 AND），三端支持 Ctrl+K 打开全局搜索 / 命令面板并回车跳转；原生与 Tk 在修改方案执行完成 / 失败、一键还原完成 / 失败时弹出系统托盘通知，窗口收纳到托盘或最小化时仍轮询方案状态。
+- **125% / 150% 缩放与多显示器视觉回归**：原生 `windows_native/ThemedDialogs.cs` 新增 `FitDialogBounds`，`SurfaceDialog` 改为按 `Screen.FromControl` 所在显示器工作区居中并夹紧窗口；`RegressionDialogs.cs` 新增 `VisualScaleProbe`，模拟主屏 / 左侧副屏 / 小屏 × 100% / 125% / 150% 工作区适配并真实缩放维护弹窗校验控件不越界、按钮不重叠，输出 `visual-scale/maintenance-125.png` / `maintenance-150.png`；新增 `tools/visual_regression.py`（Pillow 截图比对、差异图输出、`compare` / `update` 子命令）与 `tests/visual_baselines/` 基线（`maintenance.png` / `audit.png` / `settings.png` 与两张缩放截图）。
+- **测试**：新增 `tests/v3058_optimize_test.py`（全局搜索、笔记草稿、HTTP 接口、三端静态锚点、视觉回归工具合成图用例与基线校验、版本 / C# 5 / 编码检查）；更新 `tests/security_test.py`、`tests/data_reliability_test.py`、`tests/v3051_test.py`、`tests/desktop_test.py` 适配 v4 传输、备份 / 审计 / 数据维护入口与视觉基线。
+
 ### v3.0.58 体验修复增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
 
 在 v3.0.58 基础上继续修复用户反馈的四项界面与客户端体验问题，三端（原生 / WebView2 / Tk）同步，版本号与原安装包保持不变（`dist\data\` 真实数据与历史安装包保持不动）：

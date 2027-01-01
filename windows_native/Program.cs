@@ -123,7 +123,8 @@ namespace WindowsAIAssistant.Native
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) RestoreWindow(); };
             tray.MouseUp += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Right) ShowTrayMenu(); };
             Shown += OnShown; FormClosing += OnClosing; Resize += delegate { UpdateResponsive(); };
-            poll.Tick += delegate { if (!ready || closing || !Visible || WindowState == FormWindowState.Minimized) return; Observe(RefreshFixes(false)); if (++pollCount % 2 == 0) Observe(RefreshDevices(true)); };
+            // v3.0.58：收纳到托盘 / 最小化时仍轮询修改方案状态，以便方案完成 / 还原完成时弹出托盘通知
+            poll.Tick += delegate { if (!ready || closing) return; if (!Visible || WindowState == FormWindowState.Minimized) { Observe(RefreshFixes(false)); return; } Observe(RefreshFixes(false)); if (++pollCount % 2 == 0) Observe(RefreshDevices(true)); };
         }
 
         private static Label LabelText(string text, bool bold)

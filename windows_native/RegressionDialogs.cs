@@ -1558,6 +1558,8 @@ namespace WindowsAIAssistant.Native
             await Until(() => !Application.OpenForms.Cast<Form>().Any(f => f.Text == "运行数据维护" && f.Visible), 3000);
             log("PASS 运行数据维护弹窗：完整占用分类统计卡片、六项保留策略输入、分类清理与保存策略按钮、打开数据目录与远程审计入口");
             log("PASS 运行数据维护弹窗布局（v3.0.51）：运行日志统计卡片通栏、分类清理 5 个按钮等宽排成一行铺满内容宽度、底部左侧打开数据目录/远程审计… 与右侧保存保留策略/关闭分组对齐");
+            // v3.0.58：在数据状态与 maintenance.png 一致时执行 125% / 150% 缩放截图，避免后续测试写入数据导致动态统计文字漂移
+            await VisualScaleProbe(directory, log);
             // v3.0.51：数据维护按钮功能端到端（保存保留策略 / 远程审计… / 清理临时文件 预览→确认→清理完成）
             string maintProbe = Path.Combine(backend.DataDir, "tmp", "maintenance-reg-probe.tmp");
             Directory.CreateDirectory(Path.GetDirectoryName(maintProbe));
@@ -2254,6 +2256,84 @@ namespace WindowsAIAssistant.Native
                 try { File.Delete(preview); } catch { }
                 try { File.Delete(report); } catch { }
             }
+        }
+
+        // v3.0.58 第 7 项：125% / 150% 缩放与多显示器场景视觉回归探针（截图输出到 dialog_dir/visual-scale，供 tools/visual_regression.py 比对）
+        private async Task VisualScaleProbe(string directory, Action<string> log)
+        {
+            string outDir = Path.Combine(directory, "visual-scale");
+            Directory.CreateDirectory(outDir);
+            // 1) 多显示器 / 缩放工作区适配：主屏 1920x1040、左侧副屏 -1920..0、小屏 1366x728 模拟 150% 缩放
+            Rectangle[] areas = new[]
+            {
+                new Rectangle(0, 0, 1920, 1040),
+                new Rectangle(-1920, 0, 1920, 1080),
+                new Rectangle(1920, 0, 1366, 728)
+            };
+            int[] pcts = new int[] { 100, 125, 150 };
+            foreach (Rectangle area in areas)
+            {
+                foreach (int pct in pcts)
+                {
+                    int w = (int)Math.Round(780.0 * pct / 100.0);
+                    int h = (int)Math.Round(598.0 * pct / 100.0);
+                    Rectangle b = FitDialogBounds(area, w, h, 240);
+                    Require(b.Width > 0 && b.Height > 0, "多显示器 / 缩放工作区计算结果为空");
+                    Require(b.Left >= area.Left && b.Top >= area.Top && b.Right <= area.Right && b.Bottom <= area.Bottom,
+                        "多显示器 / 缩放场景弹窗超出工作区: area=" + area + " bounds=" + b + " pct=" + pct);
+                    Require(Math.Abs((b.Left + b.Width / 2) - (area.Left + area.Width / 2)) <= 1,
+                        "多显示器 / 缩放场景弹窗未在工作区水平居中: area=" + area + " bounds=" + b);
+                    Require(Math.Abs((b.Top + b.Height / 2) - (area.Top + area.Height / 2)) <= 1,
+                        "多显示器 / 缩放场景弹窗未在工作区垂直居中: area=" + area + " bounds=" + b);
+                    if (pct == 150 && area.Width <= 1366)
+                    {
+                        Require(b.Width <= area.Width - 40 && b.Height <= area.Height - 40,
+                            "150% 缩放在小屏上未收缩到工作区以内: area=" + area + " bounds=" + b);
+                    }
+                }
+            }
+            // 真实主窗口应位于所在显示器工作区内
+            Rectangle screen = Screen.FromControl(this).WorkingArea;
+            Require(Left >= screen.Left - 8 && Top >= screen.Top - 8 && Right <= screen.Right + 8 && Bottom <= screen.Bottom + 8,
+                "主窗口超出所在显示器工作区: " + Bounds + " screen=" + screen);
+
+            // 2) 真实弹窗 125% / 150% 缩放截图 + 全部可见控件不越界 / 按钮不重叠
+            foreach (int pct in new int[] { 125, 150 })
+            {
+                int scalePct = pct;
+                string shot = Path.Combine(outDir, "maintenance-" + scalePct + ".png");
+                Task close = ClosePopup("运行数据维护", "关闭", null, delegate(Form f)
+                {
+                    f.SuspendLayout();
+                    f.Scale(new SizeF(scalePct / 100f, scalePct / 100f));
+                    f.ResumeLayout(true);
+                    Application.DoEvents();
+                    List<Control> leaf = Descendants(f).Where(c => c.Visible && (c is Button || c is TextBox || c is CheckBox || c is ComboBox)).ToList();
+                    Require(leaf.Count >= 10, "缩放后维护弹窗控件缺失: " + leaf.Count);
+                    foreach (Control c in leaf)
+                    {
+                        Point p = f.PointToClient(c.PointToScreen(Point.Empty));
+                        Require(p.X >= -2 && p.Y >= -2 && p.X + c.Width <= f.ClientSize.Width + 2 && p.Y + c.Height <= f.ClientSize.Height + 2,
+                            "缩放后控件超出弹窗范围: pct=" + scalePct + " control=" + (c.Text ?? c.GetType().Name) + " bounds=" + new Rectangle(p, c.Size) + " client=" + f.ClientSize);
+                    }
+                    List<Button> buttons = leaf.OfType<Button>().ToList();
+                    for (int i = 0; i < buttons.Count; i++)
+                    {
+                        Rectangle bi = new Rectangle(f.PointToClient(buttons[i].PointToScreen(Point.Empty)), buttons[i].Size);
+                        for (int j = i + 1; j < buttons.Count; j++)
+                        {
+                            Rectangle bj = new Rectangle(f.PointToClient(buttons[j].PointToScreen(Point.Empty)), buttons[j].Size);
+                            Require(!bi.IntersectsWith(bj), "缩放后按钮重叠: pct=" + scalePct + " " + buttons[i].Text + " / " + buttons[j].Text);
+                        }
+                    }
+                    CaptureDialog(f, shot);
+                });
+                OpenMaintenance();
+                await close;
+                await Until(() => !Application.OpenForms.Cast<Form>().Any(x => x.Text == "运行数据维护" && x.Visible), 5000);
+                Require(File.Exists(shot), "缩放后维护弹窗截图未生成: " + shot);
+            }
+            log("PASS 视觉回归探针（v3.0.58）：125% / 150% 缩放与多显示器（主屏 / 左侧副屏 / 小屏）工作区适配，缩放后维护弹窗控件不越界不重叠并输出截图");
         }
     }
 }

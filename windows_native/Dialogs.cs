@@ -341,11 +341,13 @@ namespace WindowsAIAssistant.Native
                     st = st ?? new Dictionary<string, object>();
                     var total = J.Map(st, "total"); var rc = J.Map(st, "records"); var b = J.Map(st, "backups");
                     var t = J.Map(st, "tmp"); var sh = J.Map(st, "screenshots"); var hi = J.Map(st, "hostinfo"); var lg = J.Map(st, "logs");
+                    var db = J.Map(st, "data_backups");
                     int protectedCount = J.Int(b, "protected");
                     totalInfo.Text = SizeText(Num(total, "bytes")) + " · " + J.Int(total, "files") + " 个文件";
                     recordsInfo.Text = SizeText(Num(rc, "bytes")) + " · " + J.Int(rc, "files") + " 个文件";
                     backupInfo.Text = SizeText(Num(b, "bytes")) + " · " + J.Int(b, "count") + " 个目录 / " + J.Int(b, "files") + " 个文件"
-                        + (protectedCount > 0 ? " · 保护 " + protectedCount + " 个" : "");
+                        + (protectedCount > 0 ? " · 保护 " + protectedCount + " 个" : "")
+                        + (db.Count > 0 ? " · 数据备份 " + J.Int(db, "count") + " 份 / " + SizeText(Num(db, "bytes")) : "");
                     tmpInfo.Text = SizeText(Num(t, "bytes")) + " · " + J.Int(t, "files") + " 个文件";
                     shotInfo.Text = SizeText(Num(sh, "bytes")) + " · " + J.Int(sh, "files") + " 个文件";
                     hostInfo.Text = SizeText(Num(hi, "bytes")) + " · " + J.Int(hi, "files") + " 个文件";
@@ -359,6 +361,7 @@ namespace WindowsAIAssistant.Native
 
                 var openDir = Btn("打开数据目录", null);
                 var auditBtn = Btn("远程审计…", (s, e) => OpenAuditLog(dlg));
+                var backupsBtn = Btn("数据备份…", (s, e) => OpenDataBackups(dlg));
                 var savePolicy = Btn("保存保留策略", null);
                 var close = Btn("关闭", (s, e) => dlg.Close());
                 var cleanTmp = Btn("清理临时文件", null);
@@ -368,7 +371,7 @@ namespace WindowsAIAssistant.Native
                 var cleanBackups = Btn("一键清理旧备份", null, true);
                 // v3.0.51：分类清理按钮单列一行等宽排布；底部按「左侧辅助入口 / 右侧保存与关闭」分组对齐。
                 Place(layout, 10, DialogActionBar(cleanTmp, cleanShots, cleanHost, cleanLogs, cleanBackups));
-                Place(layout, 14, DialogFooter(new Button[] { openDir, auditBtn }, new Button[] { savePolicy, close }));
+                Place(layout, 14, DialogFooter(new Button[] { openDir, auditBtn, backupsBtn }, new Button[] { savePolicy, close }));
 
                 Func<int[]> readPolicy = delegate
                 {
@@ -453,6 +456,185 @@ namespace WindowsAIAssistant.Native
                     await MaintenanceCleanup(dlg, new[] { "backups" }, pol, result, cleanupButtons, render);
                 };
 
+                dlg.CancelButton = close;
+                dlg.Controls.Add(layout);
+                dlg.ShowDialog(owner ?? this);
+            }
+        }
+
+        // v3.0.58 第 3 项：数据备份与还原弹窗（备份列表 / 立即备份 / 校验还原确认 / 自动备份设置）
+        private async void OpenDataBackups(IWin32Window owner = null)
+        {
+            Dictionary<string, object> listed = null, maint = null;
+            try { listed = await backend.Get("api/data/backups"); } catch { listed = null; }
+            try { maint = await backend.Get("api/maintenance"); } catch { maint = null; }
+            var backups = new List<Dictionary<string, object>>();
+            foreach (var b in J.List(listed, "backups")) backups.Add(J.Obj(b));
+            var policy = J.Map(maint, "policy");
+            using (var dlg = SurfaceDialog("数据备份与还原", 760, 560, 420))
+            {
+                var layout = Stack(24, 6, 62, 6, -100, 8, 34, 6, 40, 6, 22, 6, 40);
+                var hero = DialogHero("备", "数据备份与还原", "对 data 目录做 ZIP 备份（清单 + 逐文件 SHA256）；还原前自动创建安全备份，还原后重建数据库索引并校验审计链");
+                Place(layout, 0, hero);
+                var listBox = new ListBox
+                {
+                    Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Font = Theme.Small, ForeColor = Theme.Ink,
+                    BackColor = Theme.White, AccessibleName = "数据备份列表", IntegralHeight = false, ItemHeight = 24
+                };
+                Place(layout, 2, DialogCard(listBox, 10));
+                var info = DialogText("");
+                info.Font = Theme.Small;
+                Place(layout, 4, info);
+
+                var autoToggle = new ToggleCheckBox { Text = "启用自动备份", AccessibleName = "启用自动备份", Dock = DockStyle.Fill, Margin = new Padding(0) };
+                autoToggle.Checked = J.Int(policy, "data_backup_enabled", 1) == 1;
+                var intervalBox = NumberBox(J.Int(policy, "data_backup_interval_hours", 24).ToString(CultureInfo.InvariantCulture), "自动备份间隔（小时）");
+                var saveAuto = Btn("保存自动备份设置", null);
+                var autoRow = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = Theme.Background,
+                    Margin = new Padding(0), Padding = new Padding(0)
+                };
+                autoRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                autoRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                autoRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+                autoRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+                autoRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148));
+                autoRow.Controls.Add(autoToggle, 0, 0);
+                autoRow.Controls.Add(new Label
+                {
+                    Text = "间隔（小时）", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, Font = Theme.Small,
+                    ForeColor = Theme.Muted, BackColor = Theme.Background, UseMnemonic = false, Margin = new Padding(0, 0, 8, 0)
+                }, 1, 0);
+                Control intervalShell = InputShell(intervalBox, 30);
+                intervalShell.Margin = new Padding(0, 2, 8, 2);
+                autoRow.Controls.Add(intervalShell, 2, 0);
+                saveAuto.Dock = DockStyle.Fill; saveAuto.Margin = new Padding(0, 1, 0, 1);
+                autoRow.Controls.Add(saveAuto, 3, 0);
+                Place(layout, 6, autoRow);
+
+                var result = DialogText("");
+                Place(layout, 8, result);
+
+                var refreshBtn = Btn("刷新", null);
+                var backupBtn = Btn("立即备份", null, true);
+                var restoreBtn = Btn("还原所选", null);
+                var close = Btn("关闭", (s, e) => dlg.Close());
+                Place(layout, 10, DialogActions(refreshBtn, backupBtn, restoreBtn, close));
+
+                Action renderList = delegate
+                {
+                    int selected = listBox.SelectedIndex;
+                    listBox.BeginUpdate();
+                    listBox.Items.Clear();
+                    foreach (var b in backups)
+                    {
+                        string line = J.Str(b, "name") + "  ·  " + J.Str(b, "created_at") + "  ·  " + J.Int(b, "files")
+                            + " 个文件  ·  " + SizeText(Num(b, "bytes"))
+                            + (J.Bool(b, "valid", true) ? "" : "  ·  清单校验失败")
+                            + (J.Str(b, "label").Length > 0 ? "  ·  " + J.Str(b, "label") : "");
+                        listBox.Items.Add(line);
+                    }
+                    if (listBox.Items.Count > 0) listBox.SelectedIndex = Math.Max(0, Math.Min(listBox.Items.Count - 1, selected < 0 ? 0 : selected));
+                    listBox.EndUpdate();
+                    string keep = J.Int(listed, "keep", 20).ToString(CultureInfo.InvariantCulture);
+                    info.Text = "共 " + backups.Count + " 份数据备份（保留最近 " + keep + " 份，目录：data/data_backups）；备份内容含配置文件、操作记录、"
+                        + "对话历史、笔记、设备历史、审计锚点与数据库索引，不含日志 / 截图 / 缓存。";
+                    restoreBtn.Enabled = backups.Count > 0;
+                };
+                renderList();
+
+                Func<Task> reload = async delegate
+                {
+                    var r = await backend.Get("api/data/backups");
+                    listed = r;
+                    backups.Clear();
+                    foreach (var b in J.List(r, "backups")) backups.Add(J.Obj(b));
+                    renderList();
+                };
+                refreshBtn.Click += async delegate
+                {
+                    refreshBtn.Enabled = false;
+                    try { await reload(); result.ForeColor = Theme.Muted; result.Text = "已刷新数据备份列表"; }
+                    catch (Exception ex) { result.ForeColor = Theme.Red; result.Text = "读取数据备份列表失败：" + ex.Message; }
+                    finally { if (!dlg.IsDisposed) refreshBtn.Enabled = true; }
+                };
+                backupBtn.Click += async delegate
+                {
+                    backupBtn.Enabled = false; restoreBtn.Enabled = false;
+                    result.ForeColor = Theme.Muted; result.Text = "正在创建数据备份…";
+                    try
+                    {
+                        var r = await backend.Post("api/data/backup", J.Make("label", "manual"));
+                        if (dlg.IsDisposed) return;
+                        var infoB = J.Map(r, "backup");
+                        await reload();
+                        if (dlg.IsDisposed) return;
+                        result.ForeColor = Theme.Green;
+                        result.Text = "已创建数据备份：" + J.Str(infoB, "name") + "（" + J.Int(infoB, "files") + " 个文件，"
+                            + SizeText(Num(infoB, "bytes")) + "）";
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "创建数据备份失败：" + ex.Message; }
+                    }
+                    finally { if (!dlg.IsDisposed) { backupBtn.Enabled = true; restoreBtn.Enabled = backups.Count > 0; } }
+                };
+                restoreBtn.Click += async delegate
+                {
+                    int idx = listBox.SelectedIndex;
+                    if (idx < 0 || idx >= backups.Count) { result.ForeColor = Theme.Red; result.Text = "请先在列表中选择要还原的数据备份"; return; }
+                    var item = backups[idx]; string name = J.Str(item, "name");
+                    string msg = "将使用数据备份「" + name + "」（创建时间 " + J.Str(item, "created_at") + "，" + J.Int(item, "files")
+                        + " 个文件）还原当前数据目录。\n\n还原会覆盖同名配置文件、操作记录、对话历史、笔记、数据库索引等；还原前会自动创建一份 pre-restore 安全备份。\n是否确认还原？";
+                    if (ShowNotice(dlg, "还原数据备份", msg, "确认还原", true, true) != DialogResult.Yes)
+                    {
+                        result.ForeColor = Theme.Muted; result.Text = "已取消还原";
+                        return;
+                    }
+                    backupBtn.Enabled = false; restoreBtn.Enabled = false;
+                    result.ForeColor = Theme.Muted; result.Text = "正在校验并还原数据备份…";
+                    try
+                    {
+                        var r = await backend.Post("api/data/restore", J.Make("name", name, "confirm", true, "safety_backup", true));
+                        if (dlg.IsDisposed) return;
+                        var res = J.Map(r, "result"); var integ = J.Map(res, "audit_integrity");
+                        await reload();
+                        if (dlg.IsDisposed) return;
+                        result.ForeColor = Theme.Green;
+                        result.Text = "还原完成：" + J.Int(res, "restored") + " 个文件；安全备份 " + J.Str(res, "safety_backup", "无")
+                            + "；审计链校验 " + (J.Bool(integ, "ok") ? "通过" : "需检查") + "（" + J.Int(integ, "checked") + " 条）";
+                        Observe(RefreshFixes(false)); Observe(RefreshDevices(false));
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "还原数据备份失败：" + ex.Message; }
+                    }
+                    finally { if (!dlg.IsDisposed) { backupBtn.Enabled = true; restoreBtn.Enabled = backups.Count > 0; } }
+                };
+                saveAuto.Click += async delegate
+                {
+                    string error;
+                    decimal hours = ReadNumber(intervalBox, "自动备份间隔（小时）", 0m, 720m, 0, out error);
+                    if (error != null) { result.ForeColor = Theme.Red; result.Text = error; return; }
+                    saveAuto.Enabled = false;
+                    try
+                    {
+                        var r = await backend.Post("api/maintenance/policy",
+                            J.Make("data_backup_enabled", autoToggle.Checked ? 1 : 0, "data_backup_interval_hours", (int)hours));
+                        if (dlg.IsDisposed) return;
+                        var saved = J.Map(r, "policy");
+                        autoToggle.Checked = J.Int(saved, "data_backup_enabled", autoToggle.Checked ? 1 : 0) == 1;
+                        intervalBox.Text = J.Int(saved, "data_backup_interval_hours", (int)hours).ToString(CultureInfo.InvariantCulture);
+                        result.ForeColor = Theme.Green;
+                        result.Text = "自动备份设置已保存：" + (autoToggle.Checked ? "每 " + intervalBox.Text + " 小时自动备份一次" : "已关闭自动备份");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "保存自动备份设置失败：" + ex.Message; }
+                    }
+                    finally { if (!dlg.IsDisposed) saveAuto.Enabled = true; }
+                };
                 dlg.CancelButton = close;
                 dlg.Controls.Add(layout);
                 dlg.ShowDialog(owner ?? this);
@@ -561,6 +743,13 @@ namespace WindowsAIAssistant.Native
                 string ctext = "共 " + auditTotal + " 条记录";
                 if (auditLines.Count < auditTotal) ctext += "，已加载 " + auditLines.Count + " 条";
                 if (auditHasMore) ctext += "（每次加载 200 条）";
+                var integ = J.Map(r, "integrity");
+                if (integ.Count > 0)
+                {
+                    ctext += " · 审计链" + (J.Bool(integ, "ok") ? "校验通过" : "发现异常")
+                        + "（HMAC " + J.Int(integ, "checked") + " 条"
+                        + (J.Int(integ, "unverified") > 0 ? "，待验证 " + J.Int(integ, "unverified") + " 条" : "") + "）";
+                }
                 count.Text = ctext;
                 if (more != null) more.Enabled = auditHasMore;
             }
@@ -636,7 +825,22 @@ namespace WindowsAIAssistant.Native
                 filter2.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
                 filter2.Controls.Add(new Label { Text = "时间", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Background, UseMnemonic = false }, 0, 0);
                 rangeCombo.Dock = DockStyle.Fill; rangeCombo.Margin = new Padding(0, 4, 12, 4); filter2.Controls.Add(rangeCombo, 1, 0);
-                autoCheck.Margin = new Padding(4, 0, 0, 0); autoCheck.Dock = DockStyle.Fill; filter2.Controls.Add(autoCheck, 2, 0);
+                autoCheck.Margin = new Padding(4, 9, 12, 0);
+                var allowV2 = new CheckBox
+                {
+                    Text = "允许回退 v2（无加密）", AutoSize = true, Font = Theme.Small, ForeColor = Theme.Muted,
+                    BackColor = Theme.Background, AccessibleName = "允许回退 v2", UseMnemonic = false, Margin = new Padding(0, 9, 0, 0)
+                };
+                var allowV2Tip = new ToolTip();
+                allowV2Tip.SetToolTip(allowV2, "关闭后禁止回退到无传输加密的 v2 旧协议，最低仅接受 v3/v4 加密传输");
+                var filterToggles = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false,
+                    BackColor = Theme.Background, Margin = new Padding(0), Padding = new Padding(0), AutoScroll = false
+                };
+                filterToggles.Controls.Add(autoCheck);
+                filterToggles.Controls.Add(allowV2);
+                filter2.Controls.Add(filterToggles, 2, 0);
                 exportBtn.Dock = DockStyle.Fill; exportBtn.Margin = new Padding(5, 2, 0, 2); filter2.Controls.Add(exportBtn, 3, 0);
                 moreBtn.Dock = DockStyle.Fill; moreBtn.Margin = new Padding(5, 2, 0, 2); filter2.Controls.Add(moreBtn, 4, 0);
                 Place(layout, 4, filter2);
@@ -656,10 +860,51 @@ namespace WindowsAIAssistant.Native
 
                 var clear = Btn("清空日志", null);
                 ((RoundedButton)clear).Danger = true; clear.ForeColor = Theme.Red;
+                var anchorBtn = Btn("导出锚点", null);
                 var close = Btn("关闭", (s, e) => dlg.Close());
-                Place(layout, 10, DialogActions(clear, close));
+                Place(layout, 10, DialogActions(anchorBtn, clear, close));
 
                 Action<bool> refresh = delegate(bool append) { Observe(RefreshAuditLog(logBox, count, moreBtn, eventCombo, rangeCombo, deviceCombo, deviceIds, append)); };
+                bool loadingSecurity = false;
+                allowV2.CheckedChanged += async delegate
+                {
+                    if (loadingSecurity) return;
+                    allowV2.Enabled = false;
+                    try
+                    {
+                        var r = await backend.Post("api/remote/security", J.Make("allow_legacy_v2", allowV2.Checked));
+                        if (dlg.IsDisposed) return;
+                        count.ForeColor = Theme.Green;
+                        count.Text = "远程传输设置已保存：" + (J.Bool(r, "allow_legacy_v2")
+                            ? "允许回退 v2（签名 + 防重放，无传输加密）" : "已禁用回退 v2（最低仅接受 v3/v4 加密传输）");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (dlg.IsDisposed) return;
+                        count.ForeColor = Theme.Red; count.Text = "保存远程传输设置失败：" + ex.Message;
+                    }
+                    finally { if (!dlg.IsDisposed) allowV2.Enabled = true; }
+                };
+                anchorBtn.Click += async delegate
+                {
+                    anchorBtn.Enabled = false;
+                    try
+                    {
+                        var r = await backend.Post("api/remote/audit/anchor", J.Make("label", "manual"));
+                        if (dlg.IsDisposed) return;
+                        var anchor = J.Map(r, "anchor");
+                        string headText = J.Str(anchor, "head");
+                        count.ForeColor = Theme.Green;
+                        count.Text = "已导出审计锚点：" + J.Str(anchor, "name") + "（链头 "
+                            + headText.Substring(0, Math.Min(16, headText.Length)) + "…，共 " + J.Int(anchor, "checked") + " 条记录）";
+                    }
+                    catch (Exception ex)
+                    {
+                        if (dlg.IsDisposed) return;
+                        count.ForeColor = Theme.Red; count.Text = "导出审计锚点失败：" + ex.Message;
+                    }
+                    finally { if (!dlg.IsDisposed) anchorBtn.Enabled = true; }
+                };
                 refreshBtn.Click += delegate { refresh(false); };
                 eventCombo.SelectedIndexChanged += delegate { if (dlg.Visible) refresh(false); };
                 deviceCombo.SelectedIndexChanged += delegate { if (dlg.Visible) refresh(false); };
@@ -721,7 +966,21 @@ namespace WindowsAIAssistant.Native
                 };
 
                 dlg.CancelButton = close;
-                dlg.Shown += delegate { refresh(false); };
+                dlg.Shown += async delegate
+                {
+                    refresh(false);
+                    try
+                    {
+                        var sec = await backend.Get("api/remote/security");
+                        if (dlg.IsDisposed) return;
+                        loadingSecurity = true;
+                        allowV2.Checked = J.Bool(sec, "allow_legacy_v2", true);
+                        loadingSecurity = false;
+                        allowV2Tip.SetToolTip(allowV2, "当前 AES-GCM 实现：" + J.Str(sec, "aes_gcm_backend", "-")
+                            + "；关闭后禁止回退到无传输加密的 v2 旧协议");
+                    }
+                    catch { loadingSecurity = false; }
+                };
                 dlg.Controls.Add(layout);
                 dlg.ShowDialog(owner ?? this);
             }

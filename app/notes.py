@@ -293,6 +293,98 @@ def _write_json(path: Path, data) -> None:
             pass
 
 
+# ---------------------------------------------------------------- 草稿（v3.0.58 第 7 项：自动保存 / 草稿恢复）
+def _drafts_dir() -> Path:
+    d = _meta_dir() / "drafts"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _draft_file(rel: str) -> Path:
+    return _drafts_dir() / (hashlib.sha1(rel.encode("utf-8")).hexdigest()[:24] + ".json")
+
+
+def _drop_draft(rel: str) -> None:
+    try:
+        _draft_file(rel).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _move_drafts(old_prefix: str, new_prefix: str) -> None:
+    """重命名笔记/目录时迁移草稿（按草稿内记录的列表路径前缀匹配）。"""
+    try:
+        folder = _drafts_dir()
+        paths = list(folder.glob("*.json"))
+    except OSError:
+        return
+    for path in paths:
+        raw = _read_json(path, {})
+        draft = raw.get("draft") if isinstance(raw, dict) else None
+        if not isinstance(draft, dict):
+            continue
+        rel = str(draft.get("path") or "")
+        if rel == old_prefix:
+            new_rel = new_prefix
+        elif rel.startswith(old_prefix + "/"):
+            new_rel = new_prefix + rel[len(old_prefix):]
+        else:
+            continue
+        draft["path"] = new_rel
+        try:
+            _write_json(_draft_file(new_rel), {"version": 1, "draft": draft})
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def get_draft(rel_path) -> dict:
+    """读取指定笔记的未保存草稿（没有草稿时 draft 为 None）。"""
+    _path, rel, _ext = _note_path(rel_path)
+    raw = _read_json(_draft_file(rel), {})
+    draft = raw.get("draft") if isinstance(raw, dict) else None
+    if not isinstance(draft, dict) or not isinstance(draft.get("content"), str):
+        return {"ok": True, "path": rel, "draft": None}
+    return {"ok": True, "path": rel, "draft": {
+        "path": rel, "content": draft.get("content") or "", "updated_at": str(draft.get("updated_at") or "")}}
+
+
+def save_draft(rel_path, content) -> dict:
+    """保存未保存草稿（自动保存）；内容与磁盘一致时自动清除草稿。"""
+    path, rel, ext = _note_path(rel_path)
+    text = _normalize_content(content)
+    with _lock:
+        if not path.is_file():
+            raise FileNotFoundError("笔记不存在：%s" % rel)
+        try:
+            disk = _read_text(path)
+        except Exception:  # noqa: BLE001
+            disk = ""
+        target = _draft_file(rel)
+        if text == disk:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {"ok": True, "path": rel, "draft": None, "cleared": True}
+        data = {"path": rel, "content": text,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())}
+        _write_json(target, {"version": 1, "draft": data})
+        return {"ok": True, "path": rel, "draft": data, "cleared": False}
+
+
+def discard_draft(rel_path) -> dict:
+    """丢弃指定笔记的草稿。"""
+    _path, rel, _ext = _note_path(rel_path)
+    target = _draft_file(rel)
+    existed = target.exists()
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"ok": True, "path": rel, "removed": existed}
+
+
 def normalize_tags(tags) -> list[str]:
     """清洗标签：支持列表或逗号/顿号/分号分隔的字符串，去除 # 前缀，去重并限制数量与长度。"""
     if tags is None:
@@ -855,6 +947,7 @@ def save_note(rel_path, content) -> dict:
             except Exception:  # noqa: BLE001
                 pass
         _atomic_write(path, text)
+        _drop_draft(rel)
         data = _meta(path, rel, ext)
         data["tags"] = _tag_map().get(rel, [])
         try:
@@ -892,6 +985,7 @@ def rename_note(rel_path, new_name) -> dict:
             raise ValueError("同名笔记已存在：%s" % filename)
         os.rename(old_path, target)
         _migrate_note_meta(old_rel, new_rel)
+        _move_drafts(old_rel, new_rel)
         data = _meta(target, new_rel, ext2)
         data["tags"] = _tag_map().get(new_rel, [])
     data["ok"] = True
@@ -940,6 +1034,7 @@ def delete_note(rel_path) -> dict:
             shutil.rmtree(entry_dir, ignore_errors=True)
             raise
         _drop_note_meta(rel)
+        _drop_draft(rel)
     return {"ok": True, "deleted": rel, "trash_id": entry_dir.name}
 
 
@@ -967,6 +1062,7 @@ def rename_folder(rel_dir, new_name) -> dict:
         except OSError as exc:
             raise ValueError("重命名目录失败：%s" % exc)
         _migrate_folder_meta(rel, new_rel)
+        _move_drafts(rel, new_rel)
     return {"ok": True, "dir": new_rel, "old_dir": rel, "folders": list_notes()["folders"]}
 
 

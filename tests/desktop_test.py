@@ -3296,6 +3296,7 @@ def main():
         _ly = [int(b.winfo_rooty()) for b in mnt_left + mnt_right]
         _data_b = next((b for b in mnt_left if getattr(b, "_text", "") == "打开数据目录"), None)
         _audit_b = next((b for b in mnt_left if getattr(b, "_text", "") == "远程审计…"), None)
+        _backup_dlg_b = next((b for b in mnt_left if getattr(b, "_text", "") == "数据备份…"), None)
         _save_b = next((b for b in mnt_right if getattr(b, "_text", "") == "保存保留策略"), None)
         _close_b = next((b for b in mnt_right if getattr(b, "_text", "") == "关闭"), None)
         _lbl_log = find_label(mnt, "运行日志")
@@ -3307,9 +3308,10 @@ def main():
               and all(_cx[i] >= _cx[i - 1] + _cw[i - 1] for i in range(1, 5))
               and _cl <= 24 and _cr <= 24
               and _log_w >= int(_total_w * 1.7)
-              and len(mnt_left) == 2 and len(mnt_right) == 2 and max(_ly) - min(_ly) <= 1
-              and _data_b is not None and _audit_b is not None
+              and len(mnt_left) == 3 and len(mnt_right) == 2 and max(_ly) - min(_ly) <= 1
+              and _data_b is not None and _audit_b is not None and _backup_dlg_b is not None
               and int(_audit_b.winfo_rootx()) > int(_data_b.winfo_rootx())
+              and int(_backup_dlg_b.winfo_rootx()) > int(_audit_b.winfo_rootx())
               and _save_b is not None and _close_b is not None
               and int(_save_b.winfo_rootx()) < int(_close_b.winfo_rootx())
               and int(_close_b.winfo_rootx()) + int(_close_b.winfo_width()) >= int(mnt.winfo_rootx()) + int(mnt.winfo_width()) - 30,

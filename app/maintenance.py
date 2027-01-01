@@ -28,11 +28,17 @@ POLICY_DEFAULTS = {
     "screenshot_keep_latest": SCREENSHOT_KEEP_LATEST,
     "hostinfo_keep_days": HOSTINFO_KEEP_DAYS,
     "hostinfo_keep_latest": HOSTINFO_KEEP_LATEST,
+    # 数据备份自动执行（1 开启 / 0 关闭）与间隔（小时，0 关闭）；审计锚点导出间隔（小时，0 关闭）
+    "data_backup_enabled": 1,
+    "data_backup_interval_hours": 24,
+    "audit_anchor_interval_hours": 24,
 }
 _POLICY_LIMITS = {
     "backup_keep_days": (0, 3650), "backup_keep_latest": (0, 1000),
     "screenshot_keep_days": (0, 3650), "screenshot_keep_latest": (0, 5000),
     "hostinfo_keep_days": (0, 3650), "hostinfo_keep_latest": (0, 5000),
+    "data_backup_enabled": (0, 1), "data_backup_interval_hours": (0, 720),
+    "audit_anchor_interval_hours": (0, 720),
 }
 _stats_lock = threading.RLock()
 _stats_cache: dict | None = None
@@ -569,6 +575,27 @@ def invalidate_stats() -> None:
         _stats_cache_at = 0.0
 
 
+def data_backup_stats() -> dict:
+    """数据备份目录（data/data_backups）占用与份数。"""
+    try:
+        from . import data_backup
+        folder = data_backup.DATA_BACKUP_DIR
+        keep = data_backup.BACKUP_KEEP
+    except Exception:  # noqa: BLE001
+        folder = DATA_DIR / "data_backups"
+        keep = 20
+    files, total = _dir_size(folder)
+    try:
+        zips = list(folder.glob("data-backup-*.zip")) if folder.exists() else []
+        count = len(zips)
+        latest = max((p.stat().st_mtime for p in zips), default=0.0)
+        latest_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest)) if latest else ""
+    except OSError:
+        count, latest_at = 0, ""
+    return {"files": files, "bytes": total, "count": count, "latest_at": latest_at,
+            "keep": int(keep), "path": str(folder)}
+
+
 def stats(fresh: bool = False) -> dict:
     global _stats_cache, _stats_cache_at
     now = time.time()
@@ -579,11 +606,14 @@ def stats(fresh: bool = False) -> dict:
     tmp_files, tmp_bytes = _dir_size(TMP_DIR)
     shot_files, shot_bytes = _dir_size(SCREENSHOT_DIR)
     host_files, host_bytes = _dir_size(HOSTINFO_DIR)
+    dbackups = data_backup_stats()
     logs = log_stats()
     records = _record_stats()
     total_bytes = (int(backups.get("bytes") or 0) + tmp_bytes + shot_bytes + host_bytes
+                   + int(dbackups.get("bytes") or 0)
                    + int(logs.get("bytes") or 0) + int(records.get("bytes") or 0))
     total_files = (int(backups.get("files") or 0) + tmp_files + shot_files + host_files
+                   + int(dbackups.get("files") or 0)
                    + len(logs.get("files") or []) + int(records.get("files") or 0))
     result = {
         "generated_at": now_str(),
@@ -591,6 +621,7 @@ def stats(fresh: bool = False) -> dict:
         "policy": get_policy(),
         "total": {"bytes": total_bytes, "files": total_files},
         "backups": backups,
+        "data_backups": dbackups,
         "tmp": {"files": tmp_files, "bytes": tmp_bytes, "path": str(TMP_DIR)},
         "screenshots": {"files": shot_files, "bytes": shot_bytes, "path": str(SCREENSHOT_DIR)},
         "hostinfo": {"files": host_files, "bytes": host_bytes, "path": str(HOSTINFO_DIR)},
@@ -709,7 +740,8 @@ def cleanup_all(targets: list[str] | None = None, keep_days: int | None = None,
 
 
 def startup_cleanup() -> dict:
-    """服务启动时自动执行：清理 data/tmp、按保留策略清理截图/主机信息报告并回收孤立历史图片。"""
+    """服务启动时自动执行：清理 data/tmp、按保留策略清理截图/主机信息报告并回收孤立历史图片；
+    按策略定期执行数据备份与审计锚点导出。"""
     policy = get_policy()
     try:
         cleanup_tmp_dir()
@@ -730,6 +762,18 @@ def startup_cleanup() -> dict:
         actions["history_images"] = state.cleanup_orphan_history_images()
     except Exception:  # noqa: BLE001
         actions["history_images"] = {"removed": 0, "freed": 0}
+    try:
+        from . import data_backup
+        created = data_backup.auto_backup_if_due()
+        actions["data_backup"] = {"created": bool(created), "name": str((created or {}).get("name") or "")}
+    except Exception:  # noqa: BLE001
+        actions["data_backup"] = {"created": False, "name": ""}
+    try:
+        from . import audit
+        anchor = audit.auto_anchor_if_due(float(policy.get("audit_anchor_interval_hours", 24)))
+        actions["audit_anchor"] = {"created": bool(anchor), "name": str((anchor or {}).get("name") or "")}
+    except Exception:  # noqa: BLE001
+        actions["audit_anchor"] = {"created": False, "name": ""}
     invalidate_stats()
     return actions
 

@@ -25,7 +25,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
-from .. import DEFAULT_USER_AGENT, __version__, agent, agent_bundle, attachments, audit, checks, devices, fixes, llm, maintenance, quick_tools, report, state
+from .. import DEFAULT_USER_AGENT, __version__, agent, agent_bundle, attachments, audit, checks, data_backup, devices, fixes, llm, maintenance, notes, quick_tools, remote, report, state
+from .. import search as global_search
 from ..ps_runner import is_admin, run_script, set_active_device, set_cancel_event
 from ..util import (DATA_DIR, clear_recovery_notes, get_recovery_notes, load_json, local_ipv4, new_id,
                     save_json, today_tag)
@@ -333,6 +334,9 @@ class ControllerApp:
         root.bind("<Configure>", self._on_layout_resize, add="+")
         self._update_compact_layout(w)
         bind_mousewheel(root)
+        # v3.0.58 第 7 项：全局搜索 / 命令面板快捷键 Ctrl+K
+        root.bind_all("<Control-k>", self._on_ctrl_k, add="+")
+        root.bind_all("<Control-K>", self._on_ctrl_k, add="+")
         # 点击窗口关闭按钮不退出程序，而是收纳到系统托盘（通知区域）；退出请用「退出程序」按钮或托盘右键菜单
         root.protocol("WM_DELETE_WINDOW", self.on_minimize_to_tray)
         self._tray_hint_shown = False
@@ -1503,7 +1507,7 @@ class ControllerApp:
                 tag=state_text, tag_bg=sbg, tag_fg=sfg,
                 host=f"{d.get('host')}:{d.get('port')}",
                 meta=meta, hint=hint, code_hint=devices.code_type_hint(d),
-                group_name=str(d.get("group_name") or ""),
+                group_name=str(d.get("group_name") or ""), transport=str(d.get("transport") or ""),
                 dot=dot, active=self.active_device_id == d["id"], remote=d, state=key,
             )
         filtering = bool(self.device_search.strip()) or self.device_group_filter != "all"
@@ -1514,7 +1518,8 @@ class ControllerApp:
         self.device_count_lbl.configure(text=(f"匹配 {total} 台" if filtering else f"{total} 台"))
 
     def _make_device_card(self, parent, *, did, title, tag, tag_bg, tag_fg, host, meta, dot,
-                          active, remote=None, hint="", state="online", code_hint="", group_name=""):
+                          active, remote=None, hint="", state="online", code_hint="", group_name="",
+                          transport=""):
         active_ok = active and state in ("online", "busy")
         active_bad = active and state in ("offline", "auth", "pair_denied")
         active_warn = active and state == "disconnected"
@@ -1538,6 +1543,12 @@ class ControllerApp:
         if group_name:
             gname = group_name if len(group_name) <= 12 else group_name[:11] + "…"
             tk.Label(row1, text=f"分组：{gname}", bg=C["green_bg"], fg=C["green_text"],
+                     font=F(7.8, "bold"), padx=7, pady=2).pack(side="right", padx=(0, 5))
+        transport_text = devices.transport_label(transport)
+        if transport_text:
+            t_bg = C["amber_bg"] if transport == "v2" else C["green_bg"]
+            t_fg = C["amber_text"] if transport == "v2" else C["green_text"]
+            tk.Label(row1, text=transport_text, bg=t_bg, fg=t_fg,
                      font=F(7.8, "bold"), padx=7, pady=2).pack(side="right", padx=(0, 5))
         tk.Label(row1, text="●", bg=bg, fg=dot, font=F(9)).pack(side="left")
         tk.Label(row1, text=title, bg=bg, fg=C["text"], font=F(10, "bold"), anchor="w").pack(side="left", padx=(4, 0))
@@ -4410,10 +4421,12 @@ class ControllerApp:
             lg = s.get("logs") or {}
             rc = s.get("records") or {}
             total = s.get("total") or {}
+            db = s.get("data_backups") or {}
             protected = f" · 保护 {b.get('protected', 0)} 个" if b.get("protected") else ""
+            dbackup_text = f" · 数据备份 {db.get('count', 0)} 份 / {self._fmt_bytes(db.get('bytes'))}" if db else ""
             stat_vars["total"].set(f"{self._fmt_bytes(total.get('bytes'))} · {total.get('files', 0)} 个文件")
             stat_vars["records"].set(f"{self._fmt_bytes(rc.get('bytes'))} · {rc.get('files', 0)} 个文件")
-            stat_vars["backups"].set(f"{self._fmt_bytes(b.get('bytes'))} · {b.get('count', 0)} 个目录 / {b.get('files', 0)} 个文件{protected}")
+            stat_vars["backups"].set(f"{self._fmt_bytes(b.get('bytes'))} · {b.get('count', 0)} 个目录 / {b.get('files', 0)} 个文件{protected}{dbackup_text}")
             stat_vars["tmp"].set(f"{self._fmt_bytes(t.get('bytes'))} · {t.get('files', 0)} 个文件")
             stat_vars["screenshots"].set(f"{self._fmt_bytes(sh.get('bytes'))} · {sh.get('files', 0)} 个文件")
             stat_vars["hostinfo"].set(f"{self._fmt_bytes(hi.get('bytes'))} · {hi.get('files', 0)} 个文件")
@@ -4445,7 +4458,10 @@ class ControllerApp:
         def read_policy() -> dict:
             patch = {}
             for key, default in maintenance.POLICY_DEFAULTS.items():
-                ent = policy_entries[key]
+                ent = policy_entries.get(key)
+                if ent is None:
+                    # 自动数据备份 / 审计锚点间隔等新增策略不在此弹窗的六项输入框内，保留当前已保存值
+                    continue
                 try:
                     value = max(0, int(str(ent.get()).strip()))
                 except Exception:  # noqa: BLE001
@@ -4628,6 +4644,11 @@ class ControllerApp:
                              hover_bg=C["hover"], border=C["border_strong"], font=F(8.8), padx=11, pady=5,
                              radius=9)
         b_audit.pack(side="left", padx=(6, 0))
+        # v3.0.58 第 3 项：数据备份与还原入口
+        b_backups_dlg = PillButton(clean_row2, "数据备份…", command=self.open_data_backups_dialog, bg="#ffffff",
+                                   fg=C["text2"], hover_bg=C["hover"], border=C["border_strong"], font=F(8.8),
+                                   padx=11, pady=5, radius=9)
+        b_backups_dlg.pack(side="left", padx=(6, 0))
         b_close = PillButton(clean_row2, "关闭", command=close_dlg, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
                              border=C["border_strong"], font=F(8.8), padx=16, pady=5, radius=9)
         b_close.pack(side="right")
@@ -4635,7 +4656,7 @@ class ControllerApp:
                             hover_bg=C["hover"], border=C["border_strong"], font=F(8.8), padx=11, pady=5,
                             radius=9)
         b_save.pack(side="right", padx=(0, 6))
-        self._maint_footer_left = [b_data, b_audit]
+        self._maint_footer_left = [b_data, b_audit, b_backups_dlg]
         self._maint_footer_right = [b_save, b_close]
         action_buttons.extend([b_tmp, b_shot, b_host, b_log, b_backup, b_data, b_save])
 
@@ -4648,6 +4669,227 @@ class ControllerApp:
         except Exception:  # noqa: BLE001
             pass
         refresh_stats()
+        return dlg
+
+    # ============================================================ 数据备份与还原（v3.0.58 第 3 项）
+    def open_data_backups_dialog(self):
+        """数据备份与还原弹窗：备份列表 / 立即备份 / 校验并还原（二次确认）/ 自动备份间隔设置。"""
+        cur = getattr(self, "_backup_dialog", None)
+        if cur is not None:
+            try:
+                if cur.winfo_exists():
+                    cur.lift()
+                    cur.focus_force()
+                    return cur
+            except Exception:  # noqa: BLE001
+                pass
+            self._backup_dialog = None
+        dlg = tk.Toplevel(self.root)
+        self._backup_dialog = dlg
+        dlg.title("数据备份与还原")
+        dlg.configure(bg=C["panel"])
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        center_window(dlg, 720, 580, self.root)
+        body = tk.Frame(dlg, bg=C["panel"])
+        body.pack(fill="both", expand=True, padx=18, pady=14)
+        tk.Label(body, text="数据备份与还原", bg=C["panel"], fg=C["text"], font=F(12.5, "bold")).pack(anchor="w")
+        tk.Label(body, text="对 data 目录做 ZIP 备份（清单 + 逐文件 SHA256）；备份含配置文件、操作记录、对话历史、笔记、"
+                            "设备历史、审计锚点、数据库索引与审计链密钥，不含日志 / 截图 / 缓存。\n"
+                            "还原前自动创建 pre-restore 安全备份，还原后重建数据库索引并校验审计链。",
+                 bg=C["panel"], fg=C["muted"], font=F(8.5), justify="left", wraplength=670).pack(anchor="w", pady=(3, 8))
+
+        policy = {}
+        try:
+            policy = maintenance.get_policy()
+        except Exception:  # noqa: BLE001
+            policy = dict(maintenance.POLICY_DEFAULTS)
+        opt_row = tk.Frame(body, bg=C["panel"])
+        opt_row.pack(fill="x", pady=(0, 6))
+        auto_var = tk.BooleanVar(value=int(policy.get("data_backup_enabled", 1) or 0) == 1)
+        tk.Checkbutton(opt_row, text="启用自动备份（启动时按间隔执行）", variable=auto_var, bg=C["panel"],
+                       fg=C["text2"], activebackground=C["panel"], selectcolor="#ffffff", font=F(8.6),
+                       highlightthickness=0, bd=0).pack(side="left")
+        tk.Label(opt_row, text="间隔（小时）", bg=C["panel"], fg=C["text2"], font=F(8.6)).pack(side="left", padx=(14, 4))
+        interval_ent = tk.Entry(opt_row, bg="#ffffff", fg=C["text"], relief="flat", highlightthickness=1,
+                                highlightbackground=C["border"], highlightcolor=C["blue"], font=F(9.3), width=6)
+        interval_ent.pack(side="left", ipady=2)
+        interval_ent.insert(0, str(policy.get("data_backup_interval_hours", 24)))
+        PillButton(opt_row, "保存自动备份设置", command=lambda: save_auto(), bg="#ffffff", fg=C["text2"],
+                   hover_bg=C["hover"], border=C["border_strong"], font=F(8.8), padx=10, pady=4,
+                   radius=8).pack(side="right")
+
+        result_lbl = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=F(8.6), anchor="w",
+                              justify="left", wraplength=660)
+        list_box = tk.Frame(body, bg="#ffffff", highlightbackground=C["border"], highlightthickness=1)
+        list_box.pack(fill="both", expand=True, pady=(2, 8))
+        list_wrap = tk.Frame(list_box, bg="#ffffff")
+        list_wrap.pack(fill="both", expand=True, padx=6, pady=6)
+        listbox = tk.Listbox(list_wrap, bg="#ffffff", fg=C["text"], font=F(9.0), relief="flat", bd=0,
+                             selectbackground=C["blue_bg"], selectforeground=C["text"], activestyle="none",
+                             highlightthickness=0, exportselection=False)
+        ysb = ttk.Scrollbar(list_wrap, orient="vertical", command=listbox.yview)
+        listbox.configure(yscrollcommand=ysb.set)
+        listbox.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+        state_data = {"items": [], "busy": False, "keep": int(data_backup.BACKUP_KEEP)}
+
+        def set_result(text: str, color: str = None):
+            result_lbl.configure(text=text, fg=color or C["muted"])
+
+        def render_list(select_name: str = ""):
+            items = state_data["items"]
+            listbox.delete(0, "end")
+            for b in items:
+                parts = [str(b.get("name") or "")]
+                if b.get("created_at"):
+                    parts.append(f"创建 {b.get('created_at')}")
+                parts.append(f"{b.get('files', 0)} 个文件")
+                parts.append(self._fmt_bytes(b.get("bytes")))
+                if b.get("label"):
+                    parts.append(f"标签 {b.get('label')}")
+                if b.get("valid") is False:
+                    parts.append("清单校验失败")
+                listbox.insert("end", "  ·  ".join(parts))
+            if items:
+                idx = 0
+                if select_name:
+                    for i, b in enumerate(items):
+                        if str(b.get("name") or "") == select_name:
+                            idx = i
+                            break
+                listbox.selection_set(idx)
+                listbox.see(idx)
+            set_result(f"共 {len(items)} 份数据备份（保留最近 {state_data['keep']} 份，目录：data/data_backups）")
+
+        def selected_item():
+            sel = listbox.curselection()
+            if not sel:
+                return None
+            idx = int(sel[0])
+            items = state_data["items"]
+            return items[idx] if 0 <= idx < len(items) else None
+
+        def refresh_list(select_name: str = "", announce: bool = False):
+            def work():
+                return data_backup.list_backups()
+            def done(data):
+                if not dlg.winfo_exists():
+                    return
+                data = data if isinstance(data, dict) else {}
+                state_data["items"] = list(data.get("backups") or [])
+                state_data["keep"] = int(data.get("keep") or data_backup.BACKUP_KEEP)
+                render_list(select_name)
+                if announce:
+                    set_result(f"已刷新数据备份列表：共 {len(state_data['items'])} 份", C["muted"])
+            def err(exc):
+                if dlg.winfo_exists():
+                    set_result(f"读取数据备份列表失败：{exc}", C["red_text"])
+            self._run_async(work, done, err)
+
+        def create_backup():
+            if state_data["busy"]:
+                return
+            state_data["busy"] = True
+            set_result("正在创建数据备份…", C["muted"])
+            def work():
+                return data_backup.create_backup("manual")
+            def done(info):
+                if not dlg.winfo_exists():
+                    return
+                state_data["busy"] = False
+                info = info if isinstance(info, dict) else {}
+                set_result(f"已创建数据备份：{info.get('name', '')}（{info.get('files', 0)} 个文件，"
+                           f"{self._fmt_bytes(info.get('bytes'))}）", C["green_text"])
+                refresh_list(str(info.get("name") or ""))
+            def err(exc):
+                if dlg.winfo_exists():
+                    state_data["busy"] = False
+                    set_result(f"创建数据备份失败：{exc}", C["red_text"])
+            self._run_async(work, done, err)
+
+        def restore_backup():
+            if state_data["busy"]:
+                return
+            item = selected_item()
+            if not item:
+                set_result("请先在列表中选择要还原的数据备份", C["red_text"])
+                return
+            name = str(item.get("name") or "")
+            msg = (f"将使用数据备份「{name}」（创建时间 {item.get('created_at') or '-'}，{item.get('files', 0)} 个文件）"
+                   "还原当前数据目录。\n\n还原会覆盖同名配置文件、操作记录、对话历史、笔记、数据库索引等；"
+                   "还原前会自动创建一份 pre-restore 安全备份。\n是否确认还原？")
+            if not self._confirm("还原数据备份", msg):
+                set_result("已取消还原", C["muted"])
+                return
+            state_data["busy"] = True
+            set_result("正在校验并还原数据备份…", C["muted"])
+            def work():
+                return data_backup.restore_backup(name, safety_backup=True)
+            def done(res):
+                if not dlg.winfo_exists():
+                    return
+                state_data["busy"] = False
+                res = res if isinstance(res, dict) else {}
+                integ = res.get("audit_integrity") or {}
+                ok_text = "通过" if integ.get("ok") else "需检查"
+                set_result(f"还原完成：{res.get('restored', 0)} 个文件；安全备份 {res.get('safety_backup') or '无'}；"
+                           f"审计链校验 {ok_text}（{integ.get('checked', 0)} 条）", C["green_text"])
+                refresh_list()
+                try:
+                    self.config = state.get_config()
+                    self.refresh_fixes(force=True)
+                    self.refresh_devices(False)
+                except Exception:  # noqa: BLE001
+                    pass
+            def err(exc):
+                if dlg.winfo_exists():
+                    state_data["busy"] = False
+                    set_result(f"还原数据备份失败：{exc}", C["red_text"])
+            self._run_async(work, done, err)
+
+        def save_auto():
+            try:
+                hours = max(0, min(720, int(str(interval_ent.get()).strip())))
+            except Exception:  # noqa: BLE001
+                set_result("自动备份间隔（小时）必须是 0–720 的整数", C["red_text"])
+                return
+            try:
+                saved = maintenance.save_policy({"data_backup_enabled": 1 if auto_var.get() else 0,
+                                                 "data_backup_interval_hours": hours})
+            except Exception as exc:  # noqa: BLE001
+                set_result(f"保存自动备份设置失败：{exc}", C["red_text"])
+                return
+            saved = saved if isinstance(saved, dict) else {}
+            auto_var.set(int(saved.get("data_backup_enabled", 1 if auto_var.get() else 0) or 0) == 1)
+            interval_ent.delete(0, "end")
+            interval_ent.insert(0, str(saved.get("data_backup_interval_hours", hours)))
+            set_result("自动备份设置已保存：" + (f"每 {saved.get('data_backup_interval_hours', hours)} 小时自动备份一次"
+                                             if auto_var.get() else "已关闭自动备份"), C["green_text"])
+
+        def close_dlg():
+            if getattr(self, "_backup_dialog", None) is dlg:
+                self._backup_dialog = None
+            try:
+                dlg.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
+        result_lbl.pack(fill="x", pady=(0, 4))
+        foot = tk.Frame(body, bg=C["panel"])
+        foot.pack(fill="x", pady=(4, 0))
+        PillButton(foot, "立即备份", command=create_backup, bg=C["dark"], fg="#ffffff", hover_bg=C["dark_hover"],
+                   font=F(9.0, "bold"), padx=14, pady=6, radius=10).pack(side="left")
+        PillButton(foot, "还原所选", command=restore_backup, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
+                   border=C["border_strong"], font=F(9.0), padx=14, pady=6, radius=10).pack(side="left", padx=(8, 0))
+        PillButton(foot, "刷新", command=lambda: refresh_list("", announce=True), bg="#ffffff", fg=C["text2"],
+                   hover_bg=C["hover"], border=C["border_strong"], font=F(9.0), padx=14, pady=6,
+                   radius=10).pack(side="left", padx=(8, 0))
+        PillButton(foot, "关闭", command=close_dlg, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
+                   border=C["border_strong"], font=F(9.0), padx=16, pady=6, radius=10).pack(side="right")
+        dlg.protocol("WM_DELETE_WINDOW", close_dlg)
+        dlg.bind("<Escape>", lambda _e: close_dlg())
+        refresh_list()
         return dlg
 
     def open_settings(self):
@@ -4775,6 +5017,21 @@ class ControllerApp:
                             "最大分析轮数：0 = 不限制（默认）；填正数则到上限后自动总结。\n"
                             "User-Agent：请求模型接口时的程序标识，留空恢复默认值。",
                  bg=C["panel"], fg=C["faint"], font=F(8), justify="left", wraplength=470).pack(anchor="w", pady=(6, 0))
+
+        # v3.0.58 第 1 项：远程传输安全设置（允许回退 v2 开关，保存配置后生效）
+        sec_row = tk.Frame(body, bg=C["panel"])
+        sec_row.pack(fill="x", pady=(10, 0))
+        allow_v2_var = tk.BooleanVar(
+            value=bool(((raw_cfg.get("remote") or {}).get("allow_legacy_v2", True))))
+        try:
+            _sec_info = remote.security_status()
+        except Exception:  # noqa: BLE001
+            _sec_info = {}
+        tk.Checkbutton(sec_row, text="允许回退 v2（旧协议，签名 + 防重放，无传输加密）", variable=allow_v2_var,
+                       bg=C["panel"], fg=C["text2"], activebackground=C["panel"], selectcolor="#ffffff",
+                       font=F(8.5), highlightthickness=0, bd=0).pack(side="left")
+        tk.Label(sec_row, text=f"AES-256-GCM：{_sec_info.get('aes_gcm_backend', '-')}", bg=C["panel"],
+                 fg=C["muted"], font=F(8.2)).pack(side="right")
 
         test_row = tk.Frame(body, bg=C["panel"])
         test_row.pack(fill="x", pady=(12, 0))
@@ -4911,7 +5168,12 @@ class ControllerApp:
             models_clean = [state.normalize_profile(p) for p in profiles]
             try:
                 cfg = state.update_config({"models": models_clean, "active_model_id": current.get("id"),
-                                           "llm": form()["llm"]})
+                                           "llm": form()["llm"],
+                                           "remote": {"allow_legacy_v2": bool(allow_v2_var.get())}})
+                try:
+                    remote.clear_transport_cache()
+                except Exception:  # noqa: BLE001
+                    pass
             except Exception as exc:  # noqa: BLE001
                 show_toast(self.root, f"保存失败：{exc}", 3600)
                 return
@@ -5367,12 +5629,16 @@ class ControllerApp:
                     continue
                 if f.get("status") == "done":
                     show_toast(self.root, f"「{f.get('title')}」执行完成")
+                    self._tray_notify("修改方案已执行完成", f"「{f.get('title')}」执行完成")
                 elif f.get("status") == "failed":
                     show_toast(self.root, f"「{f.get('title')}」执行失败，详情见操作记录", 4200)
+                    self._tray_notify("修改方案执行失败", f"「{f.get('title')}」执行失败，详情见操作记录")
                 elif f.get("rollback_status") == "done":
                     show_toast(self.root, f"「{f.get('title')}」已还原")
+                    self._tray_notify("一键还原已完成", f"「{f.get('title')}」已还原")
                 elif f.get("rollback_status") == "failed":
                     show_toast(self.root, f"「{f.get('title')}」还原失败，详情见操作记录", 4200)
+                    self._tray_notify("一键还原失败", f"「{f.get('title')}」还原失败，详情见操作记录")
         self.fixes = items
         self.last_fixes_json = js
         try:
@@ -5536,6 +5802,7 @@ class ControllerApp:
     def _render_ops_panel(self):
         sf = self.rp_ops_scroll
         self._clear_scroll(sf)
+        self._op_cards = {}
         if not hasattr(self, "_ops_query_var"):
             self._ops_query_var = tk.StringVar(value="")
         if not hasattr(self, "_ops_status_var"):
@@ -5655,6 +5922,12 @@ class ControllerApp:
         card = tk.Frame(parent, bg=bg, highlightbackground=C["green_text"] if selected else C["border"],
                         highlightthickness=2 if selected else 1)
         card.pack(fill="x", padx=12, pady=6)
+        if fid:
+            cards = getattr(self, "_op_cards", None)
+            if cards is None:
+                cards = {}
+                self._op_cards = cards
+            cards[fid] = card
         inner = tk.Frame(card, bg=bg)
         inner.pack(fill="x", padx=12, pady=10)
         badge, bbg, bfg = self._badge(f)
@@ -6376,6 +6649,41 @@ class ControllerApp:
         PillButton(filter_row, "刷新", command=lambda: refresh(), bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
                    border=C["border_strong"], font=F(8.8), padx=10, pady=4, radius=8).pack(side="right")
 
+        # v3.0.58 第 1/4 项：允许回退 v2 开关 + AES-GCM 实现状态 + 审计链（HMAC）
+        sec_row = tk.Frame(body, bg=C["panel"])
+        sec_row.pack(fill="x", pady=(0, 2))
+        allow_v2_var = tk.BooleanVar(value=True)
+        try:
+            _sec = remote.security_status()
+        except Exception:  # noqa: BLE001
+            _sec = {}
+        allow_v2_var.set(bool(_sec.get("allow_legacy_v2", True)))
+        sec_lbl = tk.Label(sec_row, text=f"传输加密：AES-256-GCM（{_sec.get('aes_gcm_backend', '-')}）"
+                                         + (" · 允许回退 v2（无传输加密）" if allow_v2_var.get() else " · 已禁用回退 v2"),
+                           bg=C["panel"], fg=C["muted"], font=F(8.2))
+
+        def on_toggle_allow_v2():
+            try:
+                state.update_config({"remote": {"allow_legacy_v2": bool(allow_v2_var.get())}})
+                try:
+                    remote.clear_transport_cache()
+                except Exception:  # noqa: BLE001
+                    pass
+                sec = remote.security_status()
+            except Exception as exc:  # noqa: BLE001
+                count_lbl.configure(text=f"保存远程传输设置失败：{exc}", fg=C["red_text"])
+                return
+            sec_lbl.configure(text=f"传输加密：AES-256-GCM（{sec.get('aes_gcm_backend', '-')}）"
+                                   + (" · 允许回退 v2（无传输加密）" if sec.get("allow_legacy_v2") else " · 已禁用回退 v2"))
+            count_lbl.configure(text="远程传输设置已保存：" + ("允许回退 v2（签名 + 防重放，无传输加密）"
+                                                          if sec.get("allow_legacy_v2") else "已禁用回退 v2（最低仅接受 v3/v4 加密传输）"),
+                                fg=C["green_text"])
+
+        tk.Checkbutton(sec_row, text="允许回退 v2（无传输加密）", variable=allow_v2_var, command=on_toggle_allow_v2,
+                       bg=C["panel"], fg=C["text2"], activebackground=C["panel"], selectcolor="#ffffff",
+                       font=F(8.5), highlightthickness=0, bd=0).pack(side="left")
+        sec_lbl.pack(side="left", padx=(12, 0))
+
         count_lbl = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=F(8.5), anchor="w")
         count_lbl.pack(fill="x", pady=(2, 0))
         list_box = tk.Frame(body, bg="#ffffff", highlightbackground=C["border"], highlightthickness=1)
@@ -6393,7 +6701,7 @@ class ControllerApp:
         log_text.tag_configure("warn", foreground=C["amber_text"])
 
         PAGE = 200
-        shown = {"entries": [], "total": 0, "has_more": False, "querying": False, "auto_job": None}
+        shown = {"entries": [], "total": 0, "has_more": False, "querying": False, "auto_job": None, "integrity": {}}
         load_more_btn = PillButton(body, "加载更多", command=lambda: load_more(), bg="#ffffff", fg=C["text2"],
                                    hover_bg=C["hover"], border=C["border_strong"], font=F(8.8), padx=12, pady=4,
                                    radius=8)
@@ -6430,7 +6738,14 @@ class ControllerApp:
             log_text.configure(state="disabled")
             total = shown["total"]
             more = f"，已加载 {len(shown['entries'])} 条" if len(shown["entries"]) < total else ""
-            count_lbl.configure(text=f"共 {total} 条记录{more}" + ("（每次加载 200 条）" if shown["has_more"] else ""),
+            integ = shown.get("integrity") or {}
+            chain = ""
+            if integ:
+                chain = f" · 审计链{'校验通过' if integ.get('ok') else '发现异常'}（HMAC {integ.get('checked', 0)} 条"
+                if integ.get("unverified"):
+                    chain += f"，待验证 {integ['unverified']} 条"
+                chain += "）"
+            count_lbl.configure(text=f"共 {total} 条记录{more}" + ("（每次加载 200 条）" if shown["has_more"] else "") + chain,
                                 fg=C["muted"])
             if shown["has_more"]:
                 load_more_btn.pack(side="left", pady=(0, 6))
@@ -6455,6 +6770,7 @@ class ControllerApp:
                 shown["entries"] = (shown["entries"] + entries) if append else entries
                 shown["total"] = int(page.get("total") or len(shown["entries"]))
                 shown["has_more"] = bool(page.get("has_more"))
+                shown["integrity"] = page.get("integrity") if isinstance(page.get("integrity"), dict) else {}
                 render_entries()
 
             def err(exc):
@@ -6490,6 +6806,23 @@ class ControllerApp:
                 show_toast(self.root, f"导出审计日志失败：{exc}", 3600)
                 return
             show_toast(self.root, f"已导出审计日志：{target}", 3400)
+
+        def export_anchor():
+            def work():
+                return audit.create_anchor("manual")
+            def done(anchor):
+                if not dlg.winfo_exists():
+                    return
+                anchor = anchor if isinstance(anchor, dict) else {}
+                head = str(anchor.get("head") or "")
+                count_lbl.configure(text=f"已导出审计锚点：{anchor.get('name', '')}（链头 {head[:16]}"
+                                         f"{'…' if len(head) > 16 else ''}，共 {anchor.get('checked', 0)} 条记录）",
+                                    fg=C["green_text"])
+                show_toast(self.root, f"已导出审计锚点：{anchor.get('name', '')}", 2800)
+            def err(exc):
+                if dlg.winfo_exists():
+                    count_lbl.configure(text=f"导出审计锚点失败：{exc}", fg=C["red_text"])
+            self._run_async(work, done, err)
 
         def clear_log():
             visible_count = len(shown["entries"])
@@ -6542,6 +6875,8 @@ class ControllerApp:
                    border=C["border_strong"], font=F(9.0), padx=12, pady=6, radius=10).pack(side="left")
         PillButton(foot, "导出 CSV", command=export_csv, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
                    border=C["border_strong"], font=F(9.0), padx=12, pady=6, radius=10).pack(side="left", padx=(6, 0))
+        PillButton(foot, "导出锚点", command=export_anchor, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
+                   border=C["border_strong"], font=F(9.0), padx=12, pady=6, radius=10).pack(side="left", padx=(6, 0))
         PillButton(foot, "关闭", command=close_dlg, bg=C["dark"], fg="#ffffff", hover_bg=C["dark_hover"],
                    font=F(9.0, "bold"), padx=16, pady=6, radius=10).pack(side="right")
         event_box.bind("<<ComboboxSelected>>", lambda _e: refresh())
@@ -6563,6 +6898,267 @@ class ControllerApp:
         return dlg
 
     # ---- 系统托盘（关闭按钮收纳到通知区域；右键菜单：打开主界面 / 帮助 / 关于 / 退出）
+    def _tray_notify(self, title: str, message: str) -> None:
+        """系统托盘通知（v3.0.58 第 7 项）：批准执行完成/失败、一键还原完成/失败时提示。"""
+        tray = getattr(self, "tray", None)
+        if tray is None:
+            return
+        try:
+            tray.notify(str(title or APP_TITLE), str(message or "")[:250])
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ============================================================ 全局搜索 / 命令面板（Ctrl+K，v3.0.58 第 7 项）
+    def _on_ctrl_k(self, event=None):
+        try:
+            focus = self.root.focus_get()
+        except Exception:  # noqa: BLE001
+            focus = None
+        cur = getattr(self, "_palette_dialog", None)
+        open_now = False
+        if cur is not None:
+            try:
+                open_now = bool(cur.winfo_exists())
+            except Exception:  # noqa: BLE001
+                open_now = False
+        if open_now:
+            try:
+                cur.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            self._palette_dialog = None
+            return "break"
+        if isinstance(focus, (tk.Entry, tk.Text, ttk.Entry, ttk.Combobox)):
+            return None  # 编辑文本时不抢占 Ctrl+K
+        self.open_palette()
+        return "break"
+
+    def open_palette(self):
+        """全局搜索 / 命令面板：搜索笔记 / 设备 / 操作记录 / 常用工具并跳转。"""
+        cur = getattr(self, "_palette_dialog", None)
+        if cur is not None:
+            try:
+                if cur.winfo_exists():
+                    cur.lift()
+                    cur.focus_force()
+                    return cur
+            except Exception:  # noqa: BLE001
+                pass
+            self._palette_dialog = None
+        dlg = tk.Toplevel(self.root)
+        self._palette_dialog = dlg
+        dlg.title("全局搜索（Ctrl+K）")
+        dlg.configure(bg=C["panel"])
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        center_window(dlg, 660, 480, self.root)
+        body = tk.Frame(dlg, bg=C["panel"])
+        body.pack(fill="both", expand=True, padx=16, pady=14)
+        head = tk.Frame(body, bg=C["panel"])
+        head.pack(fill="x")
+        tk.Label(head, text="全局搜索", bg=C["panel"], fg=C["text"], font=F(12, "bold")).pack(side="left")
+        tk.Label(head, text="Ctrl+K 打开 / 关闭 · ↑↓ 选择 · Enter 打开 · Esc 关闭", bg=C["panel"],
+                 fg=C["muted"], font=F(8.2)).pack(side="right")
+        entry = tk.Entry(body, bg="#ffffff", fg=C["text"], relief="flat", highlightthickness=1,
+                         highlightbackground=C["border"], highlightcolor=C["blue"], font=F(10.5),
+                         insertbackground=C["text"])
+        entry.pack(fill="x", ipady=6, pady=(8, 8))
+        list_box = tk.Frame(body, bg="#ffffff", highlightbackground=C["border"], highlightthickness=1)
+        list_box.pack(fill="both", expand=True)
+        list_wrap = tk.Frame(list_box, bg="#ffffff")
+        list_wrap.pack(fill="both", expand=True, padx=6, pady=6)
+        listbox = tk.Listbox(list_wrap, bg="#ffffff", fg=C["text"], font=F(9.0), relief="flat", bd=0,
+                             selectbackground=C["blue_bg"], selectforeground=C["text"], activestyle="none",
+                             highlightthickness=0, exportselection=False)
+        ysb = ttk.Scrollbar(list_wrap, orient="vertical", command=listbox.yview)
+        listbox.configure(yscrollcommand=ysb.set)
+        listbox.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+        hint_lbl = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=F(8.2), anchor="w")
+        hint_lbl.pack(fill="x", pady=(6, 0))
+        pstate = {"items": [], "seq": 0, "job": None}
+
+        def close_dlg():
+            if getattr(self, "_palette_dialog", None) is dlg:
+                self._palette_dialog = None
+            try:
+                if pstate.get("job"):
+                    dlg.after_cancel(pstate["job"])
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                dlg.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def activate(idx: int = -1):
+            if idx < 0:
+                sel = listbox.curselection()
+                idx = int(sel[0]) if sel else -1
+            items = pstate["items"]
+            if idx < 0 or idx >= len(items):
+                return
+            item = items[idx]
+            kind = str(item.get("kind") or "")
+            close_dlg()
+            try:
+                if kind == "note":
+                    win = self.open_notes()
+                    if win is not None:
+                        try:
+                            win.refresh_tree()
+                            win._open_note(str(item.get("path") or item.get("id") or ""))  # noqa: SLF001
+                        except Exception as exc:  # noqa: BLE001
+                            show_toast(self.root, f"打开笔记失败：{exc}", 3200)
+                elif kind == "device":
+                    did = str(item.get("id") or "local")
+                    if did != self.active_device_id:
+                        self.set_active_device(did)
+                        self._on_device_card_click(did)
+                elif kind == "fix":
+                    self.switch_tab("chat")
+                    if not self.right_visible:
+                        self.toggle_right_panel()
+                    self.switch_right_tab("ops")
+                    self.root.after(120, lambda fid=str(item.get("id") or ""): self._scroll_to_op(fid))
+                elif kind == "tool":
+                    quick_tools.launch_tool(str(item.get("id") or ""))
+                    show_toast(self.root, f"已打开：{item.get('title') or ''}", 2200)
+            except Exception as exc:  # noqa: BLE001
+                show_toast(self.root, f"打开失败：{exc}", 3400)
+
+        def render_groups(groups, query: str):
+            pstate["items"] = []
+            listbox.delete(0, "end")
+            total_shown = 0
+            for g in groups or []:
+                items = list(g.get("items") or []) if isinstance(g, dict) else []
+                if not items:
+                    continue
+                label = str(g.get("label") or g.get("kind") or "")
+                listbox.insert("end", f"── {label} ──")
+                listbox.itemconfigure("end", foreground=C["muted"])
+                for it in items:
+                    pstate["items"].append(it)
+                    sub = str(it.get("subtitle") or "")
+                    detail = str(it.get("detail") or "")
+                    line = f"  {it.get('title') or ''}"
+                    if sub:
+                        line += f"  ·  {sub}"
+                    if detail:
+                        line += f"  ·  {detail}"
+                    listbox.insert("end", line[:160])
+                    total_shown += 1
+            if total_shown == 0:
+                listbox.insert("end", f"没有找到与「{query}」匹配的笔记、设备、操作记录或常用工具。")
+                hint_lbl.configure(text="")
+                return
+            # 选中第一项结果（跳过分组标题行）
+            for i in range(listbox.size()):
+                if not str(listbox.get(i)).startswith("── "):
+                    listbox.selection_set(i)
+                    listbox.activate(i)
+                    break
+            hint_lbl.configure(text=f"共显示 {total_shown} 条结果（↑↓ 选择 · Enter 打开）")
+
+        def do_search():
+            q = str(entry.get() or "").strip()
+            pstate["seq"] += 1
+            seq = pstate["seq"]
+            if not q:
+                pstate["items"] = []
+                listbox.delete(0, "end")
+                hint_lbl.configure(text="输入关键词，同时搜索笔记 / 设备 / 操作记录 / 常用工具")
+                return
+            def work():
+                return global_search.search_all(q, 8)
+            def done(res):
+                if not dlg.winfo_exists() or seq != pstate["seq"]:
+                    return
+                res = res if isinstance(res, dict) else {}
+                render_groups(res.get("groups") or [], q)
+            def err(exc):
+                if dlg.winfo_exists() and seq == pstate["seq"]:
+                    hint_lbl.configure(text=f"搜索失败：{exc}")
+            self._run_async(work, done, err)
+
+        def schedule_search(_e=None):
+            if pstate.get("job"):
+                try:
+                    dlg.after_cancel(pstate["job"])
+                except Exception:  # noqa: BLE001
+                    pass
+            pstate["job"] = dlg.after(160, do_search)
+
+        def move(delta: int):
+            n = listbox.size()
+            if n <= 0 or not pstate["items"]:
+                return "break"
+            cur_sel = listbox.curselection()
+            idx = int(cur_sel[0]) if cur_sel else 0
+            steps = 0
+            while steps < n:
+                idx = (idx + delta) % n
+                if not str(listbox.get(idx)).startswith("── "):
+                    break
+                steps += 1
+            listbox.selection_clear(0, "end")
+            listbox.selection_set(idx)
+            listbox.activate(idx)
+            listbox.see(idx)
+            return "break"
+
+        def on_return(_e=None):
+            sel = listbox.curselection()
+            if not sel:
+                return "break"
+            row = int(sel[0])
+            if str(listbox.get(row)).startswith("── "):
+                # 分组标题行：找下一个结果项
+                for j in range(row + 1, listbox.size()):
+                    if not str(listbox.get(j)).startswith("── "):
+                        row = j
+                        break
+                else:
+                    return "break"
+            # 行号 → 结果索引
+            idx = 0
+            for j in range(row):
+                if not str(listbox.get(j)).startswith("── "):
+                    idx += 1
+            activate(idx)
+            return "break"
+
+        entry.bind("<KeyRelease>", lambda e: schedule_search() if e.keysym not in ("Up", "Down", "Return", "Escape") else None)
+        entry.bind("<Down>", lambda _e: move(1))
+        entry.bind("<Up>", lambda _e: move(-1))
+        entry.bind("<Return>", on_return)
+        entry.bind("<Escape>", lambda _e: close_dlg())
+        listbox.bind("<Double-Button-1>", lambda _e: on_return())
+        dlg.protocol("WM_DELETE_WINDOW", close_dlg)
+        dlg.bind("<Escape>", lambda _e: close_dlg())
+        hint_lbl.configure(text="输入关键词，同时搜索笔记 / 设备 / 操作记录 / 常用工具")
+        entry.focus_set()
+        return dlg
+
+    def _scroll_to_op(self, fix_id: str):
+        w = getattr(self, "_op_cards", {}).get(fix_id)
+        if w is None:
+            try:
+                self._render_ops_panel()
+                w = getattr(self, "_op_cards", {}).get(fix_id)
+            except Exception:  # noqa: BLE001
+                w = None
+        if w is None:
+            return
+        try:
+            self.rp_ops_scroll.update_idletasks()
+            total = max(1, self.rp_ops_scroll.body.winfo_height())
+            y = w.winfo_y()
+            self.rp_ops_scroll.canvas.yview_moveto(max(0.0, min(1.0, (y - 40) / total)))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _init_tray(self):
         try:
             icon = resource_path("build", "app.ico") or resource_path("app.ico")

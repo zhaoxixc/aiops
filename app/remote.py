@@ -1,13 +1,15 @@
 """远程协助客户端：通过 TCP（NDJSON，一行 JSON 请求 / 一行 JSON 响应）连接对方电脑上的协助端。
 
-安全协议 v3（优先，兼容 v2 旧协助端）：
-- v3 在 v2 的配对码 HMAC-SHA256 签名与防重放基础上增加传输加密：由配对码经 HKDF-SHA256 派生
-  enc_key / mac_key，请求与响应正文用 HMAC-SHA256-CTR 密钥流加密，并用 Encrypt-then-MAC 认证
-  信封头与密文（见 app/remote_crypto.py）；
+安全协议 v4（首选）/ v3（兼容，仍为加密传输）/ v2（旧协议，仅签名无加密）：
+- v4 使用 Windows CNG / BCrypt 的 AES-256-GCM：由配对码经 HKDF-SHA256 分别派生请求/响应方向密钥，
+  12 字节随机 IV、16 字节认证标签，AAD 绑定信封头字段（见 app/remote_crypto.py）；
+- v3 由配对码经 HKDF-SHA256 派生 enc_key / mac_key，正文用 HMAC-SHA256-CTR 密钥流加密，
+  并用 Encrypt-then-MAC 认证信封头与密文；
 - v2 每个请求使用配对码派生的 HMAC-SHA256 签名，签名覆盖 v2 协议版本、请求 id、方法、时间戳、
   随机 nonce、稳定的管理端 client_id 与 params_json；时间戳允许 ±300 秒偏差，协助端缓存 nonce 拒绝重放；
-- 客户端默认先用 v3 发送；若对方协助端明确返回「版本过旧 / 不支持安全签名协议」则自动回退 v2
-  （可用环境变量 ITEXE_REMOTE_REQUIRE_V3=1 禁用回退），协助端同时接受 v2 与 v3；
+- 客户端按 v4 -> v3 -> v2 逐级协商：先发 v4，若对方协助端明确返回「版本过旧 / 不支持安全签名协议」
+  则依次回退 v3、v2；「允许回退 v2」可在设置项 remote.allow_legacy_v2 中关闭（环境变量
+  ITEXE_REMOTE_REQUIRE_V3=1 同样可禁用回退，禁用后最低只接受到 v3 加密传输）；
 - 首次连接默认直接连接：合法签名/加密请求到达后协助端自动把该 client_id 加入当前配对码的信任列表，
   无需被协助方弹窗确认；旧版协助端仍支持通过 hello 轮询完成确认（兼容保留）。
 """
@@ -29,14 +31,16 @@ from .util import DATA_DIR
 
 PROTOCOL_VERSION = 2
 PROTOCOL_VERSION_V3 = 3
+PROTOCOL_VERSION_V4 = 4
 TS_TOLERANCE = 300
 PAIR_POLL_INTERVAL = 0.45
 _CLIENT_ID_PATH = DATA_DIR / "client_id"
 _CLIENT_ID_LOCK = threading.Lock()
 _CLIENT_ID_CACHE: dict[str, str] = {}
-# 已确认只支持 v2 的旧协助端（按 host/port/配对码摘要缓存，避免每次请求都先发一次 v3）
-_LEGACY_PEERS: dict[tuple[str, int, str], bool] = {}
+# 已协商的协助端协议版本（按 host/port/配对码摘要缓存）：4 / 3 / 2；未缓存表示尚未探测
+_PEER_VERSIONS: dict[tuple[str, int, str], int] = {}
 _LEGACY_LOCK = threading.Lock()
+_TRANSPORT_LOCK = _LEGACY_LOCK
 
 
 class RemoteError(RuntimeError):
@@ -117,9 +121,48 @@ def _build_request_v3(code: str, method: str, params: dict | None) -> tuple[byte
     return (json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"), req_id
 
 
-def require_v3_transport() -> bool:
-    """环境变量 ITEXE_REMOTE_REQUIRE_V3=1 时禁止回退到 v2 旧协议。"""
+def _env_require_v3() -> bool:
     return str(os.environ.get("ITEXE_REMOTE_REQUIRE_V3") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def allow_legacy_v2() -> bool:
+    """是否允许回退到 v2 旧协议（无传输加密）。
+
+    优先读取设置项 config.json → remote.allow_legacy_v2（默认 True）；
+    环境变量 ITEXE_REMOTE_REQUIRE_V3=1 具有最高优先级，强制禁用回退（最低仅接受 v3 加密传输）。
+    """
+    if _env_require_v3():
+        return False
+    try:
+        from . import state as _state
+        from .util import load_json
+        raw = load_json(_state.CONFIG_PATH, {})
+        section = raw.get("remote") if isinstance(raw, dict) else None
+        if isinstance(section, dict) and "allow_legacy_v2" in section:
+            return bool(section.get("allow_legacy_v2"))
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
+def require_v3_transport() -> bool:
+    """是否已禁用回退 v2 旧协议（设置项或环境变量 ITEXE_REMOTE_REQUIRE_V3=1）。"""
+    return not allow_legacy_v2()
+
+
+def security_status() -> dict:
+    """远程传输安全状态：当前策略、可用协议与 AES-256-GCM 实现。"""
+    return {
+        "allow_legacy_v2": allow_legacy_v2(),
+        "env_force_v3": _env_require_v3(),
+        "require_v3": require_v3_transport(),
+        "preferred_protocol": "v4",
+        "protocols": ["v4", "v3", "v2"],
+        "encrypted_protocols": ["v4", "v3"],
+        "aes_gcm_backend": remote_crypto.aes_gcm_backend(),
+        "cipher": "AES-256-GCM + HKDF-SHA256（v4）",
+        "legacy_cipher": "HMAC-SHA256-CTR + Encrypt-then-MAC（v3）",
+    }
 
 
 def _peer_key(device: dict, code: str) -> tuple[str, int, str]:
@@ -131,32 +174,73 @@ def _peer_key(device: dict, code: str) -> tuple[str, int, str]:
     return (str(device.get("host") or "").strip(), port, digest)
 
 
-def is_legacy_peer(device: dict) -> bool:
+def peer_protocol(device: dict) -> int:
+    """已协商的协助端协议版本（4 / 3 / 2）；尚未探测时返回 0。"""
     code = str(device.get("code") or "")
     with _LEGACY_LOCK:
-        return bool(_LEGACY_PEERS.get(_peer_key(device, code)))
+        return int(_PEER_VERSIONS.get(_peer_key(device, code)) or 0)
+
+
+def transport_label(device: dict) -> str:
+    """设备当前（或最近一次成功连接）使用的传输协议标签：v4 / v3 / v2 / 空字符串。"""
+    ver = peer_protocol(device)
+    return ("v%d" % ver) if ver in (2, 3, 4) else ""
+
+
+def is_legacy_peer(device: dict) -> bool:
+    """协助端是否只支持无传输加密的 v2 旧协议。"""
+    return peer_protocol(device) == 2
+
+
+def _remember_peer_protocol(device: dict, code: str, version: int) -> int:
+    key = _peer_key(device, code)
+    with _LEGACY_LOCK:
+        previous = int(_PEER_VERSIONS.get(key) or 0)
+        _PEER_VERSIONS[key] = int(version)
+    return previous
 
 
 def _mark_legacy_peer(device: dict, code: str) -> bool:
     key = _peer_key(device, code)
     with _LEGACY_LOCK:
-        first = not _LEGACY_PEERS.get(key)
-        _LEGACY_PEERS[key] = True
+        first = int(_PEER_VERSIONS.get(key) or 0) != 2
+        _PEER_VERSIONS[key] = 2
     return first
 
 
 def clear_transport_cache() -> None:
-    """清空旧协助端回退缓存（测试或配对码/地址变化后可主动重置）。"""
+    """清空协助端协议协商缓存（测试或配对码/地址变化后可主动重置）。"""
     with _LEGACY_LOCK:
-        _LEGACY_PEERS.clear()
+        _PEER_VERSIONS.clear()
 
 
 def _is_legacy_protocol_response(resp: dict) -> bool:
-    """判断响应是否为旧 v2 协助端对 v3 请求的协议版本拒绝。"""
+    """判断响应是否为旧协助端对更高版本加密请求的协议版本拒绝。"""
     if not isinstance(resp, dict) or resp.get("ok"):
         return False
     err = str(resp.get("error") or "")
     return "版本过旧" in err or "不支持安全" in err
+
+
+def _is_protocol_mismatch_response(resp: dict) -> bool:
+    """旧版 v3 协助端对 v4 请求可能返回的错误（无法识别版本 / 请求格式错误）。"""
+    if not isinstance(resp, dict) or resp.get("ok"):
+        return False
+    err = str(resp.get("error") or "")
+    return "版本过旧" in err or "不支持安全" in err or "协议版本错误" in err or "请求格式错误" in err
+
+
+def _build_request_version(version: int, code: str, method: str, params: dict | None) -> tuple[bytes, str]:
+    if version == PROTOCOL_VERSION_V4:
+        req_id = uuid.uuid4().hex[:12]
+        ts = int(time.time())
+        nonce = uuid.uuid4().hex
+        client_id = get_client_id()
+        envelope = remote_crypto.seal_request_v4(code, req_id, ts, nonce, client_id, method, params or {})
+        return (json.dumps(envelope, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"), req_id
+    if version == PROTOCOL_VERSION_V3:
+        return _build_request_v3(code, method, params)
+    return _build_request(code, method, params), ""
 
 
 def _exchange_raw(host: str, port: int, payload: bytes, timeout: float, cancel_check=None) -> dict:
@@ -213,11 +297,32 @@ def _exchange_raw(host: str, port: int, payload: bytes, timeout: float, cancel_c
     return resp
 
 
+def _log_transport_fallback(device: dict, host: str, port: int, frm: str, to: str, note: str) -> None:
+    try:
+        audit.log_event(
+            "transport_fallback", device_id=str(device.get("id") or ""),
+            device_name=str(device.get("name") or ""), host=host, port=port,
+            client_id=get_client_id(), from_protocol=frm, to_protocol=to, note=note)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _decode_envelope_response(code: str, raw: dict, version: int, req_id: str) -> dict | None:
+    """处理加密信封响应：返回解析后的 dict；若为协助端明文错误则返回 None 交由调用方判断。"""
+    if raw.get("v") == version:
+        try:
+            return remote_crypto.open_response(code, raw, req_id)
+        except ValueError as exc:
+            raise RemoteError(f"远程端响应校验失败：{exc}", "protocol") from None
+    return None
+
+
 def _rpc_once(device: dict, method: str, params: dict | None, timeout: float,
-              cancel_check=None) -> dict:
+              cancel_check=None, _retry: bool = True) -> dict:
     """发送一条请求并返回解析后的响应 dict（不判断 ok）。
 
-    默认使用 v3 加密信封；对方为旧版 v2 协助端时回退 v2（ITEXE_REMOTE_REQUIRE_V3=1 可禁用）。
+    默认使用 v4（AES-256-GCM）加密信封，对方不支持时按 v4 -> v3 -> v2 逐级回退；
+    「允许回退 v2」可在设置项 remote.allow_legacy_v2 关闭（或环境变量 ITEXE_REMOTE_REQUIRE_V3=1）。
     cancel_check 返回 True 时中止等待并抛出 kind=cancelled 的 RemoteError。
     """
     host = str(device.get("host") or "").strip()
@@ -231,33 +336,71 @@ def _rpc_once(device: dict, method: str, params: dict | None, timeout: float,
     if len(normalize_code(code)) < 6:
         raise RemoteError("设备缺少有效的配对码", "auth")
 
-    if not is_legacy_peer(device):
-        payload_v3, req_id = _build_request_v3(code, method, params)
-        raw = _exchange_raw(host, port, payload_v3, timeout, cancel_check)
-        if _is_legacy_protocol_response(raw):
-            if require_v3_transport():
-                raise RemoteError("对方协助端版本过旧，不支持 v3 加密传输（已禁用回退旧协议，请升级对方客户端）", "protocol")
-            first = _mark_legacy_peer(device, code)
-            if first:
-                audit.log_event(
-                    "transport_fallback", device_id=str(device.get("id") or ""),
-                    device_name=str(device.get("name") or ""), host=host, port=port,
-                    client_id=get_client_id(), from_protocol="v3", to_protocol="v2",
-                    note="对方协助端不支持 v3 加密传输，本次及后续请求改用 v2（签名 + 防重放，无传输加密）")
-        elif raw.get("v") == PROTOCOL_VERSION_V3:
-            try:
-                return remote_crypto.open_response(code, raw, req_id)
-            except ValueError as exc:
-                raise RemoteError(f"远程端响应校验失败：{exc}", "protocol") from None
-        elif raw.get("ok") is False and raw.get("error"):
+    key = _peer_key(device, code)
+    allow_v2 = allow_legacy_v2()
+    with _LEGACY_LOCK:
+        cached = int(_PEER_VERSIONS.get(key) or 0)
+    if cached == 2 and not allow_v2:
+        with _LEGACY_LOCK:
+            _PEER_VERSIONS.pop(key, None)
+        cached = 0
+
+    # 已协商过版本：直接按缓存版本发送
+    if cached in (PROTOCOL_VERSION_V3, PROTOCOL_VERSION_V4):
+        payload, req_id = _build_request_version(cached, code, method, params)
+        raw = _exchange_raw(host, port, payload, timeout, cancel_check)
+        resp = _decode_envelope_response(code, raw, cached, req_id)
+        if resp is not None:
+            return resp
+        if raw.get("ok") is False and _is_protocol_mismatch_response(raw) and _retry:
+            # 对方协助端能力发生变化（例如被替换回旧版）：清缓存重新协商
+            with _LEGACY_LOCK:
+                _PEER_VERSIONS.pop(key, None)
+            return _rpc_once(device, method, params, timeout, cancel_check, _retry=False)
+        if raw.get("ok") is False and raw.get("error"):
             # 协助端在认证失败等场景无法解密/不加密时返回的明文错误，交由 _response_error 分类
             return raw
-        else:
-            raise RemoteError("远程端返回了无法解析的内容", "protocol")
+        raise RemoteError("远程端返回了无法解析的内容", "protocol")
 
-    # v2 旧协议（仅用于旧版协助端或 v3 回退）
-    payload_v2 = _build_request(code, method, params)
-    return _exchange_raw(host, port, payload_v2, timeout, cancel_check)
+    if cached == PROTOCOL_VERSION:
+        return _exchange_raw(host, port, _build_request(code, method, params), timeout, cancel_check)
+
+    # 尚未协商：v4 -> v3 加密协议逐级尝试
+    rejected: list[int] = []
+    for version in (PROTOCOL_VERSION_V4, PROTOCOL_VERSION_V3):
+        payload, req_id = _build_request_version(version, code, method, params)
+        raw = _exchange_raw(host, port, payload, timeout, cancel_check)
+        resp = _decode_envelope_response(code, raw, version, req_id)
+        if resp is not None:
+            previous = _remember_peer_protocol(device, code, version)
+            if previous != version and rejected:
+                if version == PROTOCOL_VERSION_V3 and PROTOCOL_VERSION_V4 in rejected:
+                    _log_transport_fallback(device, host, port, "v4", "v3",
+                                            "对方协助端不支持 v4（AES-256-GCM），改用 v3 加密传输（HKDF + HMAC-SHA256-CTR）")
+                elif version == PROTOCOL_VERSION and PROTOCOL_VERSION_V3 in rejected:
+                    _log_transport_fallback(device, host, port, "v3", "v2",
+                                            "对方协助端不支持 v3 加密传输，本次及后续请求改用 v2（签名 + 防重放，无传输加密）")
+            return resp
+        if raw.get("ok") is False and _is_protocol_mismatch_response(raw):
+            rejected.append(version)
+            continue
+        if raw.get("ok") is False and raw.get("error"):
+            return raw
+        raise RemoteError("远程端返回了无法解析的内容", "protocol")
+
+    # v4 与 v3 均被拒绝
+    if not allow_v2:
+        raise RemoteError("对方协助端版本过旧，不支持 v3/v4 加密传输（已禁用回退旧协议，请升级对方客户端）", "protocol")
+
+    # 回退 v2 旧协议（签名 + 防重放，无传输加密）
+    previous = _remember_peer_protocol(device, code, PROTOCOL_VERSION)
+    if previous != PROTOCOL_VERSION:
+        if PROTOCOL_VERSION_V4 in rejected and PROTOCOL_VERSION_V3 in rejected:
+            _log_transport_fallback(device, host, port, "v4", "v3",
+                                    "对方协助端不支持 v4（AES-256-GCM），尝试回退 v3")
+        _log_transport_fallback(device, host, port, "v3", "v2",
+                                "对方协助端不支持 v3 加密传输，本次及后续请求改用 v2（签名 + 防重放，无传输加密）")
+    return _exchange_raw(host, port, _build_request(code, method, params), timeout, cancel_check)
 
 
 def _response_error(resp: dict) -> RemoteError:
@@ -313,7 +456,7 @@ def _audit_call(device: dict, method: str, params: dict | None, ok: bool, *,
         "error": error,
         "duration_ms": int(duration_ms),
         "summary": _params_summary(method, params),
-        "transport": "v2" if is_legacy_peer(device) else "v3",
+        "transport": transport_label(device) or "v4",
     }
     if extra:
         fields.update(extra)

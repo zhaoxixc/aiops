@@ -25,7 +25,7 @@ REPORT_PATH = DATA_DIR / "report.json"
 # 当前对话的会话标识（用于模型网关的 prompt_cache_key / X-Session-Id 会话保持与提示词缓存）
 SESSION_PATH = DATA_DIR / "session.json"
 SCHEMA_PATH = DATA_DIR / "data_schema.json"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
@@ -48,6 +48,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 已添加的模型配置列表（每项含 id、可选显示名 name 与完整 llm 字段）；llm 始终是当前启用模型的生效配置
     "models": [],
     "active_model_id": "",
+    # 远程传输安全设置：allow_legacy_v2=false 时禁止回退到无传输加密的 v2 旧协议（最低接受 v3）
+    "remote": {"allow_legacy_v2": True},
 }
 
 # 推理强度合法取值（空字符串表示不传参数，使用模型默认）
@@ -135,6 +137,17 @@ def _normalize_models(raw_models, legacy_llm: dict, active_hint) -> tuple[list[d
     return models, active_id
 
 
+def _normalize_remote(raw) -> dict:
+    """归一化远程传输安全设置（缺失/非法值回退默认：允许回退 v2）。"""
+    src = raw if isinstance(raw, dict) else {}
+    value = src.get("allow_legacy_v2", True)
+    if isinstance(value, str):
+        allowed = value.strip().lower() not in ("0", "false", "no", "off", "")
+    else:
+        allowed = bool(value)
+    return {"allow_legacy_v2": allowed}
+
+
 def _decrypt_config_raw(raw: dict) -> tuple[dict, bool]:
     """读取磁盘配置并把 DPAPI 密文还原为运行时明文；同时返回是否需要迁移加密。"""
     out = copy.deepcopy(raw) if isinstance(raw, dict) else {}
@@ -219,7 +232,8 @@ def _load_config_unlocked() -> dict:
     # 兼容旧配置/手工编辑：同时存在 models 与 llm 时，把 llm 中的字段覆盖到当前启用模型
     if isinstance(raw.get("models"), list) and isinstance(raw.get("llm"), dict):
         active.update(_merge_llm(_profile_llm(active), raw["llm"]))
-    result = {"llm": _profile_llm(active), "models": models, "active_model_id": active["id"]}
+    result = {"llm": _profile_llm(active), "models": models, "active_model_id": active["id"],
+              "remote": _normalize_remote(raw.get("remote"))}
     if need_migrate:
         # 旧版明文 API Key 配置：读出后立即加密落盘一次
         _save_config_unlocked(result)
@@ -272,7 +286,12 @@ def update_config(incoming: dict) -> dict:
                 llm_in["api_key"] = str(active.get("api_key") or "")
             active.update(_merge_llm(_profile_llm(active), llm_in))
 
-        result = {"llm": _profile_llm(active), "models": models, "active_model_id": active["id"]}
+        remote_cfg = _normalize_remote(cfg.get("remote"))
+        if isinstance(body.get("remote"), dict):
+            remote_cfg = _normalize_remote({**remote_cfg, **body["remote"]})
+
+        result = {"llm": _profile_llm(active), "models": models, "active_model_id": active["id"],
+                  "remote": remote_cfg}
         _save_config_unlocked(result)
         return copy.deepcopy(result)
 
@@ -323,8 +342,16 @@ def _history_read_locked(device_id: str = "local") -> list:
     sig = _history_file_sig(did)
     if did in _history_cache and sig == _history_sig.get(did):
         return _history_cache[did]
-    raw = load_json(_device_history_path(did), [], quarantine=True)
-    cache = raw if isinstance(raw, list) else []
+    path = _device_history_path(did)
+    cache = None
+    try:
+        from . import storage
+        cache = storage.load_history(path, sig)
+    except Exception:  # noqa: BLE001
+        cache = None
+    if cache is None:
+        raw = load_json(path, [], quarantine=True)
+        cache = raw if isinstance(raw, list) else []
     _history_cache[did] = cache
     _history_sig[did] = sig
     return cache
@@ -341,8 +368,14 @@ def _save_history_locked(history: list, device_id: str = "local") -> None:
         with open(tmp, "wb") as f:
             f.write(payload)
         os.replace(tmp, path)
+        new_sig = _history_file_sig(did)
+        try:
+            from . import storage
+            storage.save_history(path, list(history), new_sig)
+        except Exception:  # noqa: BLE001
+            pass
         _history_cache[did] = list(history)
-        _history_sig[did] = _history_file_sig(did)
+        _history_sig[did] = new_sig
         _display_cache.pop(did, None)
     except Exception:
         _history_cache.pop(did, None)
@@ -479,6 +512,11 @@ def remove_device_history(device_id: str) -> None:
         try:
             path.unlink(missing_ok=True)
         except OSError:
+            pass
+        try:
+            from . import storage
+            storage.delete_history(path)
+        except Exception:  # noqa: BLE001
             pass
         sessions = _device_sessions_read_locked()
         if did in sessions:
@@ -771,8 +809,15 @@ def _fixes_read_locked() -> list:
     sig = _fixes_file_sig()
     if _fixes_cache is not None and sig == _fixes_sig:
         return _fixes_cache
-    raw = load_json(FIXES_PATH, [], quarantine=True)
-    cache = raw if isinstance(raw, list) else []
+    cache = None
+    try:
+        from . import storage
+        cache = storage.load_fixes(FIXES_PATH, sig)
+    except Exception:  # noqa: BLE001
+        cache = None
+    if cache is None:
+        raw = load_json(FIXES_PATH, [], quarantine=True)
+        cache = raw if isinstance(raw, list) else []
     _fixes_cache = cache
     _fixes_sig = sig
     return cache
@@ -781,8 +826,14 @@ def _fixes_read_locked() -> list:
 def _save_fixes_locked(fixes: list) -> None:
     global _fixes_cache, _fixes_sig, _fixes_rev_sig, _fixes_rev
     save_json(FIXES_PATH, fixes, compact=True)
+    new_sig = _fixes_file_sig()
+    try:
+        from . import storage
+        storage.save_fixes(fixes, new_sig)
+    except Exception:  # noqa: BLE001
+        pass
     _fixes_cache = list(fixes)
-    _fixes_sig = _fixes_file_sig()
+    _fixes_sig = new_sig
     _fixes_rev_sig = None
     _fixes_rev = ""
 
@@ -892,7 +943,13 @@ def _migrate_v1_to_v2() -> dict:
     return {"normalized": normalized}
 
 
-_MIGRATIONS = {2: _migrate_v1_to_v2}
+def _migrate_v2_to_v3() -> dict:
+    """schema v3：把操作记录 / 按主机历史 / 审计日志导入 SQLite 索引（data/itexe.db）。"""
+    from . import storage
+    return storage.migrate_to_sqlite()
+
+
+_MIGRATIONS = {2: _migrate_v1_to_v2, 3: _migrate_v2_to_v3}
 
 
 def ensure_schema() -> dict:

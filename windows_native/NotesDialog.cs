@@ -497,6 +497,8 @@ namespace WindowsAIAssistant.Native
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // v3.0.58 第 7 项：Ctrl+K 全局搜索 / 命令面板（主窗体任意焦点下可用）
+            if (keyData == (Keys.Control | Keys.K)) { TogglePalette(); return true; }
             if (keyData == (Keys.Control | Keys.S) && SaveNotesFromShortcut()) return true;
             // v3.0.45：笔记视图内常用 Ctrl 组合统一在窗体级分发（Ctrl+C/X/V、Ctrl+Shift+V、Ctrl+A、Ctrl+Z/Y、Ctrl+B 等）；
             // 编辑器 ShortcutsEnabled=true，未拦截的 Ctrl+方向键 / Home / End / Backspace / Delete 由 RichTextBox 原生处理
@@ -534,7 +536,7 @@ namespace WindowsAIAssistant.Native
             private FlowLayoutPanel extraPanel;
             private Label titleLabel, dirtyLabel, tagsLabel;
             private ContextMenuStrip editorMenu, sizeMenu;
-            private System.Windows.Forms.Timer autoSaveTimer, linkTimer, searchTimer;
+            private System.Windows.Forms.Timer autoSaveTimer, draftTimer, linkTimer, searchTimer;
             private bool sideCollapsed, formattingLinks;
             private string inkOriginContent = "", inkOriginText = "";
             private static readonly Regex LinkRegex = new Regex(@"(https?://[^\s<>""'，。；：！？（）()\[\]【】]+|www\.[^\s<>""'，。；：！？（）()\[\]【】]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -578,6 +580,13 @@ namespace WindowsAIAssistant.Native
                     if (!dirty || String.IsNullOrEmpty(currentPath) || busy || loadingEditor) return;
                     await SaveAsync(true, true);
                 };
+                // v3.0.58 第 7 项：未保存草稿自动保存（比自动保存更早落盘，崩溃 / 异常关闭后可恢复）
+                draftTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+                draftTimer.Tick += async delegate
+                {
+                    draftTimer.Stop();
+                    await SaveDraftAsync();
+                };
                 // v3.0.44：移除大纲栏，改为网址识别与链接着色（输入 / 粘贴网址后延迟标记）
                 linkTimer = new System.Windows.Forms.Timer { Interval = 280 };
                 linkTimer.Tick += delegate { linkTimer.Stop(); ApplyLinkFormatting(); };
@@ -602,6 +611,7 @@ namespace WindowsAIAssistant.Native
                 panel.Disposed += delegate
                 {
                     try { autoSaveTimer.Stop(); autoSaveTimer.Dispose(); } catch { }
+                    try { draftTimer.Stop(); draftTimer.Dispose(); } catch { }
                     try { linkTimer.Stop(); linkTimer.Dispose(); } catch { }
                     try { searchTimer.Stop(); searchTimer.Dispose(); } catch { }
                     try { if (manageMenu != null) manageMenu.Dispose(); } catch { }
@@ -899,14 +909,34 @@ namespace WindowsAIAssistant.Native
                 {
                     autoSavedAt = "";
                     if (autoSaveTimer != null) { autoSaveTimer.Stop(); autoSaveTimer.Start(); }
+                    if (draftTimer != null) { draftTimer.Stop(); draftTimer.Start(); }
                     if (linkTimer != null) { linkTimer.Stop(); linkTimer.Start(); }
                 }
                 else
                 {
                     autoSavedAt = "";
+                    if (draftTimer != null) draftTimer.Stop();
                 }
                 UpdateHeader();
                 UpdateControls();
+            }
+
+            // v3.0.58 第 7 项：未保存草稿（data/notes/.meta/drafts）
+            private async Task SaveDraftAsync()
+            {
+                if (!dirty || String.IsNullOrEmpty(currentPath) || busy || loadingEditor) return;
+                try
+                {
+                    string content = EditorContentForSave();
+                    await owner.backend.Post("api/notes/draft", J.Make("path", currentPath, "content", content));
+                }
+                catch { }
+            }
+
+            private async Task DiscardDraftAsync(string path)
+            {
+                if (String.IsNullOrEmpty(path)) return;
+                try { await owner.backend.Post("api/notes/draft/discard", J.Make("path", path)); } catch { }
             }
 
             private static string TagText(List<string> tags)
@@ -949,6 +979,7 @@ namespace WindowsAIAssistant.Native
             {
                 loadingEditor = true;
                 if (autoSaveTimer != null) autoSaveTimer.Stop();
+                if (draftTimer != null) draftTimer.Stop();
                 if (linkTimer != null) linkTimer.Stop();
                 autoSavedAt = "";
                 string html = content ?? "";
@@ -1545,9 +1576,13 @@ namespace WindowsAIAssistant.Native
                     if (result == DialogResult.Yes) return await SaveAsync(true);
                     if (result == DialogResult.No)
                     {
+                        string dropPath = currentPath;
                         dirty = false;
+                        if (autoSaveTimer != null) autoSaveTimer.Stop();
+                        if (draftTimer != null) draftTimer.Stop();
                         UpdateHeader();
                         UpdateControls();
+                        await DiscardDraftAsync(dropPath);
                         return true;
                     }
                     return false;
@@ -1583,7 +1618,7 @@ namespace WindowsAIAssistant.Native
                 await OpenNoteAsync(path);
             }
 
-            private async Task OpenNoteAsync(string path)
+            internal async Task OpenNoteAsync(string path)
             {
                 if (String.IsNullOrEmpty(path)) return;
                 busy = true;
@@ -1592,13 +1627,42 @@ namespace WindowsAIAssistant.Native
                 {
                     Dictionary<string, object> r = await owner.backend.Get("api/notes/read?path=" + Uri.EscapeDataString(path));
                     if (panel == null || panel.IsDisposed) return;
-                    currentPath = J.Str(r, "path", path);
+                    string realPath = J.Str(r, "path", path);
+                    string diskContent = J.Str(r, "content");
+                    string openContent = diskContent;
+                    bool restoredDraft = false;
+                    try
+                    {
+                        Dictionary<string, object> d = await owner.backend.Get("api/notes/draft?path=" + Uri.EscapeDataString(realPath));
+                        Dictionary<string, object> draft = J.Map(d, "draft");
+                        string draftContent = J.Str(draft, "content");
+                        if (draftContent.Length > 0 && draftContent != diskContent)
+                        {
+                            string updated = J.Str(draft, "updated_at", "未知时间");
+                            DialogResult ans = owner.ShowNotice(owner, "恢复未保存草稿",
+                                "检测到这篇笔记有未保存的草稿（" + updated + "），是否恢复草稿内容？\n\n选择「恢复草稿」载入草稿内容；选择「取消」丢弃草稿并使用笔记文件。",
+                                "恢复草稿", true);
+                            if (ans == DialogResult.Yes)
+                            {
+                                openContent = draftContent;
+                                restoredDraft = true;
+                            }
+                            else
+                            {
+                                try { await owner.backend.Post("api/notes/draft/discard", J.Make("path", realPath)); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                    if (panel == null || panel.IsDisposed) return;
+                    currentPath = realPath;
                     currentDir = J.Str(r, "dir");
                     currentTags = ToStringList(J.Get(r, "tags"));
                     recentPaths.Remove(currentPath);
                     recentPaths.Insert(0, currentPath);
                     if (recentPaths.Count > 12) recentPaths.RemoveRange(12, recentPaths.Count - 12);
-                    SetEditor(J.Str(r, "content"), false);
+                    SetEditor(openContent, restoredDraft);
+                    if (restoredDraft) owner.SetStatus("已恢复未保存草稿：" + BaseName(currentPath));
                     RefreshTreeDisplay();
                     tree.SetSelection(currentDir, currentPath);
                     UpdateHeader();
@@ -1882,6 +1946,7 @@ namespace WindowsAIAssistant.Native
                     return false;
                 }
                 if (autoSaveTimer != null) autoSaveTimer.Stop();
+                if (draftTimer != null) draftTimer.Stop();
                 busy = true;
                 UpdateControls();
                 bool ok = false;
@@ -1910,6 +1975,7 @@ namespace WindowsAIAssistant.Native
                     {
                         if (panel != null && !panel.IsDisposed) owner.SetStatus("自动保存失败：" + ex.Message);
                         if (autoSaveTimer != null && dirty) { autoSaveTimer.Stop(); autoSaveTimer.Start(); }
+                        if (draftTimer != null && dirty) { draftTimer.Stop(); draftTimer.Start(); }
                     }
                     else if (panel != null && !panel.IsDisposed)
                     {

@@ -608,6 +608,15 @@
     return '';
   }
 
+  // v3.0.58 第 1 项：设备卡片传输加密状态（取最近一次成功连接的协商协议）
+  function deviceTransportLabel(d) {
+    const t = String((d && d.transport) || '').toLowerCase();
+    if (t === 'v4') return '加密 v4';
+    if (t === 'v3') return '加密 v3';
+    if (t === 'v2') return '未加密 v2';
+    return '';
+  }
+
   function deviceMatches(d, q) {
     const s = String(q || '').trim().toLowerCase();
     if (!s) return true;
@@ -615,6 +624,7 @@
     const mac = String(d.code_mac || '');
     const parts = [
       d.name, d.host, d.port, d.hostname, d.os, d.user, d.group_name, mac, mac.replace(/:/g, ''), d.id,
+      d.transport, deviceTransportLabel(d),
       deviceCodeHint(d), ctype, ctype === 'mac' ? 'mac' : '', ctype === 'random' ? '随机' : '',
     ];
     const hay = parts.filter((x) => x !== undefined && x !== null && x !== '').join(' ').toLowerCase();
@@ -690,9 +700,13 @@
       const groupTag = d.group_name
         ? '<span class="device-group-tag" title="分组：' + esc(d.group_name) + '">分组：' + esc(d.group_name) + '</span>'
         : '';
+      const transportLabel = deviceTransportLabel(d);
+      const transportTag = transportLabel
+        ? '<span class="device-tag transport ' + (d.transport === 'v2' ? 'plain' : 'secure') + '" title="最近一次成功连接协商的传输协议">' + esc(transportLabel) + '</span>'
+        : '';
       html +=
         '<div class="device-card remote state-' + key + (activeId === d.id ? ' active' : '') + '" data-device="' + esc(d.id) + '">' +
-          '<div class="device-row"><span class="dot ' + dotCls + '"></span><strong title="' + esc(d.name) + '">' + esc(d.name) + '</strong><span class="device-badges">' + groupTag + '<span class="device-tag ' + key + '">' + stateText + '</span></span></div>' +
+          '<div class="device-row"><span class="dot ' + dotCls + '"></span><strong title="' + esc(d.name) + '">' + esc(d.name) + '</strong><span class="device-badges">' + groupTag + transportTag + '<span class="device-tag ' + key + '">' + stateText + '</span></span></div>' +
           '<div class="device-host" title="局域网直连">' + esc(d.host) + ':' + esc(String(d.port)) + '</div>' +
           '<div class="device-meta" title="' + esc(meta) + '">' + esc(meta) + '</div>' +
           (codeHint ? '<div class="device-code-hint' + (d.code_type === 'mac' ? ' mac' : '') + '" title="配对码来源">' + esc(codeHint) + '</div>' : '') +
@@ -2552,6 +2566,7 @@
     const total = d.total || {};
     const records = d.records || {};
     const backups = d.backups || {};
+    const dataBackups = d.data_backups || {};
     const tmp = d.tmp || {};
     const shots = d.screenshots || {};
     const hostinfo = d.hostinfo || {};
@@ -2559,7 +2574,7 @@
     const rows = [
       ['总占用', fmtBytes(total.bytes) + ' · ' + (total.files || 0) + ' 个文件'],
       ['主体数据（会话/报告/方案/设备等）', fmtBytes(records.bytes) + ' · ' + (records.files || 0) + ' 个文件'],
-      ['备份占用', fmtBytes(backups.bytes) + ' · ' + (backups.count || 0) + ' 个目录 / ' + (backups.files || 0) + ' 个文件' + (backups.protected ? '（保护 ' + backups.protected + ' 个）' : '')],
+      ['备份占用', fmtBytes(backups.bytes) + ' · ' + (backups.count || 0) + ' 个目录 / ' + (backups.files || 0) + ' 个文件' + (backups.protected ? '（保护 ' + backups.protected + ' 个）' : '') + (Object.keys(dataBackups).length ? ' · 数据备份 ' + (dataBackups.count || 0) + ' 份 / ' + fmtBytes(dataBackups.bytes) : '')],
       ['临时文件 data/tmp', fmtBytes(tmp.bytes) + ' · ' + (tmp.files || 0) + ' 个文件'],
       ['截图目录', fmtBytes(shots.bytes) + ' · ' + (shots.files || 0) + ' 个文件'],
       ['主机信息报告', fmtBytes(hostinfo.bytes) + ' · ' + (hostinfo.files || 0) + ' 个文件'],
@@ -2702,11 +2717,170 @@
     }
   }
 
+  /* ============================================================
+     数据备份与还原（v3.0.58 第 3 项）
+     ============================================================ */
+  const backupState = { items: [], selected: '', busy: false, keep: 20 };
+
+  function backupItemLine(b) {
+    const parts = [String(b.name || '')];
+    if (b.created_at) parts.push('创建 ' + b.created_at);
+    parts.push((b.files || 0) + ' 个文件');
+    parts.push(fmtBytes(b.bytes || 0));
+    if (b.label) parts.push('标签 ' + b.label);
+    if (b.valid === false) parts.push('清单校验失败');
+    return parts.join(' · ');
+  }
+
+  function renderDataBackups() {
+    const box = $('#dataBackupList');
+    if (!box) return;
+    const items = backupState.items;
+    if (backupState.selected && !items.some((b) => b.name === backupState.selected)) backupState.selected = '';
+    if (!backupState.selected && items.length && items[0].valid !== false) backupState.selected = String(items[0].name || '');
+    if (!items.length) {
+      box.innerHTML = '<div class="audit-empty">暂无可用的数据备份，点击「立即备份」创建第一份。</div>';
+    } else {
+      box.innerHTML = items.map((b) => {
+        const name = String(b.name || '');
+        const sel = name === backupState.selected;
+        return '<button type="button" class="data-backup-item' + (sel ? ' selected' : '') + (b.valid === false ? ' invalid' : '') +
+          '" data-backup="' + esc(name) + '" title="' + esc(name) + '">' +
+          '<span class="data-backup-name">' + esc(name) + '</span>' +
+          '<span class="data-backup-meta">' + esc(backupItemLine(b)) + '</span></button>';
+      }).join('');
+    }
+    const restoreBtn = $('#btnDataBackupRestore');
+    if (restoreBtn) {
+      const chosen = items.find((b) => b.name === backupState.selected);
+      restoreBtn.disabled = backupState.busy || !chosen || chosen.valid === false;
+    }
+    const list = $('#dataBackupCount');
+    if (list) list.textContent = '共 ' + items.length + ' 份数据备份（保留最近 ' + backupState.keep + ' 份，目录：data/data_backups）';
+  }
+
+  function fillDataBackupPolicy(policy) {
+    const p = policy || {};
+    const auto = $('#dataBackupAuto');
+    const interval = $('#dataBackupInterval');
+    if (auto) auto.checked = (p.data_backup_enabled === undefined ? 1 : Number(p.data_backup_enabled)) === 1;
+    if (interval) interval.value = String(p.data_backup_interval_hours === undefined ? 24 : p.data_backup_interval_hours);
+  }
+
+  async function refreshDataBackups() {
+    const r = await api('/api/data/backups');
+    backupState.items = (r && Array.isArray(r.backups)) ? r.backups : [];
+    backupState.keep = (r && typeof r.keep === 'number') ? r.keep : 20;
+    renderDataBackups();
+  }
+
+  async function openDataBackups() {
+    $('#dataBackupModal').classList.remove('hidden');
+    const el = $('#dataBackupResult');
+    if (el) { el.className = 'cfg-test-result muted'; el.textContent = '正在读取数据备份列表…'; }
+    try {
+      const [listed, maint] = await Promise.all([
+        api('/api/data/backups'),
+        api('/api/maintenance').catch(() => null),
+      ]);
+      backupState.items = (listed && Array.isArray(listed.backups)) ? listed.backups : [];
+      backupState.keep = (listed && typeof listed.keep === 'number') ? listed.keep : 20;
+      if (maint && maint.policy) fillDataBackupPolicy(maint.policy);
+      renderDataBackups();
+      if (el) { el.className = 'cfg-test-result muted'; el.textContent = backupState.items.length ? '' : '暂无数据备份，点击「立即备份」创建。'; }
+    } catch (e) {
+      if (el) { el.className = 'cfg-test-result err'; el.textContent = '读取数据备份列表失败：' + (e.message || e); }
+    }
+  }
+
+  function closeDataBackups() { $('#dataBackupModal').classList.add('hidden'); }
+
+  async function createDataBackup() {
+    if (backupState.busy) return;
+    const el = $('#dataBackupResult');
+    backupState.busy = true;
+    renderDataBackups();
+    if (el) { el.className = 'cfg-test-result muted'; el.textContent = '正在创建数据备份…'; }
+    try {
+      const r = await api('/api/data/backup', { method: 'POST', body: { label: 'manual' } });
+      const info = (r && r.backup) || {};
+      backupState.items = (r && Array.isArray(r.backups)) ? r.backups : backupState.items;
+      backupState.keep = (r && typeof r.keep === 'number') ? r.keep : backupState.keep;
+      backupState.selected = String(info.name || backupState.selected || '');
+      backupState.busy = false;
+      renderDataBackups();
+      if (el) {
+        el.className = 'cfg-test-result ok';
+        el.textContent = '已创建数据备份：' + (info.name || '') + '（' + (info.files || 0) + ' 个文件，' + fmtBytes(info.bytes || 0) + '）';
+      }
+    } catch (e) {
+      backupState.busy = false;
+      renderDataBackups();
+      if (el) { el.className = 'cfg-test-result err'; el.textContent = '创建数据备份失败：' + (e.message || e); }
+    }
+  }
+
+  async function restoreSelectedDataBackup() {
+    if (backupState.busy) return;
+    const el = $('#dataBackupResult');
+    const chosen = backupState.items.find((b) => b.name === backupState.selected);
+    if (!chosen) { if (el) { el.className = 'cfg-test-result err'; el.textContent = '请先选择要还原的数据备份'; } return; }
+    const ok = confirm('将使用数据备份「' + chosen.name + '」（创建时间 ' + (chosen.created_at || '-') + '，' + (chosen.files || 0) +
+      ' 个文件）还原当前数据目录。\n\n还原会覆盖同名配置文件、操作记录、对话历史、笔记、数据库索引等；还原前会自动创建一份 pre-restore 安全备份。\n\n是否确认还原？');
+    if (!ok) { if (el) { el.className = 'cfg-test-result muted'; el.textContent = '已取消还原'; } return; }
+    backupState.busy = true;
+    renderDataBackups();
+    if (el) { el.className = 'cfg-test-result muted'; el.textContent = '正在校验并还原数据备份…'; }
+    try {
+      const r = await api('/api/data/restore', { method: 'POST', body: { name: chosen.name, confirm: true, safety_backup: true } });
+      const res = (r && r.result) || {};
+      const integ = res.audit_integrity || {};
+      backupState.busy = false;
+      await refreshDataBackups();
+      if (el) {
+        el.className = 'cfg-test-result ok';
+        el.textContent = '还原完成：' + (res.restored || 0) + ' 个文件；安全备份 ' + (res.safety_backup || '无') +
+          '；审计链校验 ' + (integ.ok ? '通过' : '需检查') + '（' + (integ.checked || 0) + ' 条）';
+      }
+      refreshFixes(true);
+      refreshDevices(false);
+    } catch (e) {
+      backupState.busy = false;
+      renderDataBackups();
+      if (el) { el.className = 'cfg-test-result err'; el.textContent = '还原数据备份失败：' + (e.message || e); }
+    }
+  }
+
+  async function saveDataBackupPolicy() {
+    const el = $('#dataBackupResult');
+    const auto = $('#dataBackupAuto');
+    const intervalEl = $('#dataBackupInterval');
+    let hours = parseInt((intervalEl && intervalEl.value) || '24', 10);
+    if (!Number.isFinite(hours)) hours = 24;
+    hours = Math.max(0, Math.min(720, hours));
+    try {
+      const r = await api('/api/maintenance/policy', { method: 'POST', body: {
+        data_backup_enabled: auto && auto.checked ? 1 : 0,
+        data_backup_interval_hours: hours,
+      } });
+      const pol = (r && r.policy) || {};
+      fillDataBackupPolicy(pol);
+      if (el) {
+        el.className = 'cfg-test-result ok';
+        el.textContent = '自动备份设置已保存：' + (Number(pol.data_backup_enabled) === 1
+          ? '每 ' + pol.data_backup_interval_hours + ' 小时自动备份一次' : '已关闭自动备份');
+      }
+    } catch (e) {
+      if (el) { el.className = 'cfg-test-result err'; el.textContent = '保存自动备份设置失败：' + (e.message || e); }
+    }
+  }
+
   const AUDIT_EVENT_LABELS = {
     remote_call: '远程调用', pair_request: '配对请求', pair_result: '配对结果',
     pair_allow: '配对允许', pair_deny: '配对拒绝', pair_required: '未配对访问',
     auth_fail: '认证失败', auth_lock: '认证锁定', connected: '客户端连接',
     trust_revoke: '移除信任', trust_restore: '恢复信任', trust_revoke_all: '全部移除信任',
+    transport_fallback: '传输协议回退',
   };
 
   function auditItemClass(item) {
@@ -2809,9 +2983,84 @@
       state.auditEntries = isAppend ? state.auditEntries.concat(entries) : entries;
       state.auditTotal = (r && typeof r.total === 'number') ? r.total : state.auditEntries.length;
       state.auditHasMore = !!(r && r.has_more);
+      if (r && r.integrity && typeof r.integrity === 'object') state.auditIntegrity = r.integrity;
       renderAuditEntries(state.auditEntries, state.auditTotal, state.auditHasMore);
+      renderAuditSecurityInfo();
     } catch (e) {
       if (count) count.textContent = '读取审计日志失败：' + (e.message || e);
+    }
+  }
+
+  function renderAuditSecurityInfo() {
+    const el = $('#auditSecurityInfo');
+    if (!el) return;
+    const sec = state.auditSecurity || {};
+    const integ = state.auditIntegrity || {};
+    const parts = [];
+    if (Object.keys(integ).length) {
+      let it = '审计链' + (integ.ok ? '校验通过' : '发现异常') + '（HMAC ' + (integ.checked || 0) + ' 条';
+      if (integ.unverified) it += '，待验证 ' + integ.unverified + ' 条';
+      it += '）';
+      parts.push(it);
+    }
+    if (Object.keys(sec).length) {
+      parts.push('AES-GCM：' + (sec.aes_gcm_backend || '-') + (sec.allow_legacy_v2 ? ' · 允许回退 v2' : ' · 已禁用 v2'));
+    }
+    el.textContent = parts.join(' · ');
+  }
+
+  async function refreshAuditSecurity() {
+    try {
+      const sec = await api('/api/remote/security');
+      state.auditSecurity = sec || {};
+      const allow = $('#auditAllowV2');
+      if (allow) allow.checked = !!(sec && sec.allow_legacy_v2);
+      const auto = $('#auditAuto');
+      if (sec && sec.allow_legacy_v2 === undefined && auto) { /* keep */ }
+      renderAuditSecurityInfo();
+    } catch (e) { /* 忽略：旧服务端可能没有该接口 */ }
+  }
+
+  async function toggleAuditAllowV2() {
+    const allow = $('#auditAllowV2');
+    const count = $('#auditCount');
+    if (!allow) return;
+    allow.disabled = true;
+    try {
+      const r = await api('/api/remote/security', { method: 'POST', body: { allow_legacy_v2: !!allow.checked } });
+      state.auditSecurity = r || {};
+      allow.checked = !!(r && r.allow_legacy_v2);
+      renderAuditSecurityInfo();
+      if (count) {
+        count.textContent = '远程传输设置已保存：' + (r && r.allow_legacy_v2
+          ? '允许回退 v2（签名 + 防重放，无传输加密）' : '已禁用回退 v2（最低仅接受 v3/v4 加密传输）');
+      }
+    } catch (e) {
+      allow.checked = !allow.checked;
+      if (count) count.textContent = '保存远程传输设置失败：' + (e.message || e);
+    } finally {
+      allow.disabled = false;
+    }
+  }
+
+  async function exportAuditAnchor() {
+    const count = $('#auditCount');
+    const btn = $('#btnAuditAnchor');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/remote/audit/anchor', { method: 'POST', body: { label: 'manual' } });
+      const anchor = (r && r.anchor) || {};
+      const head = String(anchor.head || '');
+      if (count) {
+        count.textContent = '已导出审计锚点：' + (anchor.name || '') + '（链头 ' + head.slice(0, 16) +
+          (head.length > 16 ? '…' : '') + '，共 ' + (anchor.checked || 0) + ' 条记录）';
+      }
+      toast('已导出审计锚点：' + (anchor.name || ''), 2600);
+    } catch (e) {
+      if (count) count.textContent = '导出审计锚点失败：' + (e.message || e);
+      toast('导出审计锚点失败：' + (e.message || e), 3200);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -2840,6 +3089,7 @@
     fillAuditDevices();
     $('#auditModal').classList.remove('hidden');
     resetAuditAndRefresh();
+    refreshAuditSecurity();
     syncAuditAutoTimer();
   }
 
@@ -5781,7 +6031,7 @@
     lastColor: '#c0392b', lastBg: '#fff3a3', range: null,
     allTags: [], recent: [], tags: [], searchQuery: '', tagFilter: '', searchActive: false,
     searchResults: [], searchTotal: 0, selectedImg: null, saving: false, saveAgain: false,
-    editVersion: 0, autoSavedAt: '', autoTimer: 0, searchTimer: 0, linkifyTimer: 0,
+    editVersion: 0, autoSavedAt: '', autoTimer: 0, draftTimer: 0, searchTimer: 0, linkifyTimer: 0,
     composing: false, historyPath: '', historyVersions: [], historyActiveId: '', trashItems: [],
     sideCollapsed: false,
   };
@@ -6290,6 +6540,30 @@
     if (notesState.autoTimer) { clearTimeout(notesState.autoTimer); notesState.autoTimer = 0; }
   }
 
+  /* v3.0.58 第 7 项：未保存草稿（本地服务 data/notes/.meta/drafts），用于崩溃/意外关闭后的草稿恢复 */
+  function notesClearDraftTimer() {
+    if (notesState.draftTimer) { clearTimeout(notesState.draftTimer); notesState.draftTimer = 0; }
+  }
+
+  function notesScheduleDraftSave(delay) {
+    notesClearDraftTimer();
+    if (!notesState.path || !notesState.dirty) return;
+    notesState.draftTimer = setTimeout(() => {
+      notesState.draftTimer = 0;
+      if (!notesState.path || !notesState.dirty) return;
+      if (notesState.composing) { notesScheduleDraftSave(1200); return; }
+      if (notesState.saving) { notesScheduleDraftSave(800); return; }
+      const path = notesState.path;
+      const content = notesEditorContent();
+      api('/api/notes/draft', { method: 'POST', body: { path: path, content: content } }).catch(() => {});
+    }, typeof delay === 'number' ? delay : 1500);
+  }
+
+  function notesDiscardDraft(path) {
+    if (!path) return;
+    api('/api/notes/draft/discard', { method: 'POST', body: { path: path } }).catch(() => {});
+  }
+
   function notesScheduleAutoSave(delay) {
     notesClearAutoTimer();
     if (!notesState.path || !notesState.dirty) return;
@@ -6311,6 +6585,7 @@
       notesUpdateTitle();
     }
     notesScheduleAutoSave();
+    notesScheduleDraftSave();
   }
 
   function notesHandleEditorInput() {
@@ -6329,6 +6604,7 @@
       return false;
     }
     notesClearAutoTimer();
+    notesClearDraftTimer();
     notesLinkifyEditor(true);
     const content = notesEditorContent();
     const version = notesState.editVersion;
@@ -6357,6 +6633,7 @@
       notesUpdateTitle();
       toast((auto ? '自动保存失败：' : '保存笔记失败：') + (e.message || e), 3200);
       if (auto && notesState.dirty) notesScheduleAutoSave(6000);
+      if (notesState.dirty) notesScheduleDraftSave(1200);
       return false;
     }
   }
@@ -6365,8 +6642,11 @@
     if (!notesState.dirty || !notesState.path) return true;
     const save = window.confirm('当前笔记有未保存的修改，是否先保存？\n点击「确定」保存并继续；点击「取消」不保存并继续。');
     if (save) return await notesSave(true);
+    const dropPath = notesState.path;
     notesState.dirty = false;
     notesClearAutoTimer();
+    notesClearDraftTimer();
+    notesDiscardDraft(dropPath);
     notesUpdateTitle();
     return true;
   }
@@ -6404,11 +6684,27 @@
     if (!(await notesEnsureSaved())) return;
     try {
       const r = await api('/api/notes/read?path=' + encodeURIComponent(path));
+      const realPath = String(r.path || path);
+      let content = r.content || '';
+      let restoredDraft = false;
+      try {
+        const d = await api('/api/notes/draft?path=' + encodeURIComponent(realPath));
+        const draft = d && d.draft;
+        if (draft && typeof draft.content === 'string' && draft.content !== content) {
+          if (window.confirm('检测到这篇笔记有未保存的草稿（' + (draft.updated_at || '未知时间') + '），是否恢复草稿内容？\n点击「确定」恢复草稿；点击「取消」丢弃草稿并使用磁盘内容。')) {
+            content = draft.content;
+            restoredDraft = true;
+          } else {
+            notesDiscardDraft(realPath);
+          }
+        }
+      } catch (e) { /* 读取草稿失败时直接使用磁盘内容 */ }
       notesState.dir = String(r.dir || '');
-      notesState.path = String(r.path || path);
+      notesState.path = realPath;
       notesState.tags = Array.isArray(r.tags) ? r.tags.slice() : [];
       notesState.autoSavedAt = '';
-      notesSetEditor(r.content || '', false);
+      notesSetEditor(content, restoredDraft);
+      if (restoredDraft) toast('已恢复未保存草稿：' + notesBaseName(realPath), 2800);
       notesState.recent = [notesState.path].concat((notesState.recent || []).filter((p) => p !== notesState.path)).slice(0, 12);
       notesRenderRecent();
       notesRenderTree();
@@ -9480,6 +9776,57 @@
   $('#btnCloseMaintenance2').addEventListener('click', closeMaintenance);
   $('#maintenanceModal').addEventListener('click', (e) => { if (e.target === $('#maintenanceModal')) closeMaintenance(); });
   $('#btnOpenDataDir').addEventListener('click', openDataDir);
+  $('#btnMaintBackups').addEventListener('click', openDataBackups);
+  $('#btnCloseDataBackup').addEventListener('click', closeDataBackups);
+  $('#btnCloseDataBackup2').addEventListener('click', closeDataBackups);
+  $('#dataBackupModal').addEventListener('click', (e) => { if (e.target === $('#dataBackupModal')) closeDataBackups(); });
+  $('#btnDataBackupRefresh').addEventListener('click', () => { refreshDataBackups().catch((e) => toast('刷新数据备份列表失败：' + (e.message || e), 3000)); });
+  $('#btnDataBackupCreate').addEventListener('click', createDataBackup);
+  $('#btnDataBackupRestore').addEventListener('click', restoreSelectedDataBackup);
+  $('#btnDataBackupAutoSave').addEventListener('click', saveDataBackupPolicy);
+  $('#dataBackupList').addEventListener('click', (e) => {
+    const item = e.target.closest('[data-backup]');
+    if (!item) return;
+    backupState.selected = String(item.dataset.backup || '');
+    renderDataBackups();
+  });
+  $('#btnAuditAnchor').addEventListener('click', exportAuditAnchor);
+  $('#auditAllowV2').addEventListener('change', toggleAuditAllowV2);
+  $('#btnClosePalette').addEventListener('click', closePalette);
+  $('#commandPaletteModal').addEventListener('click', (e) => { if (e.target === $('#commandPaletteModal')) closePalette(); });
+  $('#paletteInput').addEventListener('input', () => {
+    if (paletteState.timer) clearTimeout(paletteState.timer);
+    paletteState.timer = setTimeout(() => { paletteState.timer = 0; paletteSearch(); }, 160);
+  });
+  $('#paletteInput').addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); paletteMove(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); paletteMove(-1); }
+    else if (e.key === 'Enter') { e.preventDefault(); paletteActivate(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+  });
+  $('#paletteResults').addEventListener('click', (e) => {
+    const item = e.target.closest('.palette-item');
+    if (!item) return;
+    const idx = parseInt(item.dataset.idx || '-1', 10);
+    if (idx >= 0 && idx < paletteState.items.length) paletteRun(paletteState.items[idx]);
+  });
+  $('#paletteResults').addEventListener('mousemove', (e) => {
+    const item = e.target.closest('.palette-item');
+    if (!item) return;
+    const idx = parseInt(item.dataset.idx || '-1', 10);
+    if (idx >= 0 && idx !== paletteState.active) { paletteState.active = idx; paletteHighlight(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 'k') {
+      if (e.isComposing) return;
+      const tag = String((document.activeElement && document.activeElement.tagName) || '').toUpperCase();
+      const editing = tag === 'INPUT' || tag === 'TEXTAREA' || (document.activeElement && document.activeElement.isContentEditable);
+      if (editing && !paletteOpen()) return;  // 编辑文本时不抢占 Ctrl+K
+      e.preventDefault();
+      if (paletteOpen()) closePalette(); else openPalette();
+    }
+  });
   $('#btnSavePolicy').addEventListener('click', saveMaintenancePolicy);
   $$('#maintenanceModal .maint-clean').forEach((b) => {
     b.addEventListener('click', () => {
@@ -9495,8 +9842,10 @@
       if (e.key !== 'Escape') return;
       if (!$('#remoteCmdConfirmModal').classList.contains('hidden')) { finishRemoteCmd(false); return; }
       closeModelMenu();
-      // v3.0.51：按弹窗叠加顺序从最上层开始关闭（远程审计 → 数据维护 → 模型设置），避免 Esc 关掉被遮挡的弹窗
+      // v3.0.51：按弹窗叠加顺序从最上层开始关闭（命令面板 → 远程审计 → 数据备份 → 数据维护 → 模型设置）
+      if (paletteOpen()) { closePalette(); return; }
       if (!$('#auditModal').classList.contains('hidden')) { closeAuditModal(); return; }
+      if (!$('#dataBackupModal').classList.contains('hidden')) { closeDataBackups(); return; }
       if (!$('#maintenanceModal').classList.contains('hidden')) { closeMaintenance(); return; }
       if (!$('#settingsModal').classList.contains('hidden')) { closeSettings(); return; }
       if (!$('#connectModal').classList.contains('hidden')) closeConnectModal();
@@ -9508,6 +9857,140 @@
       notesCloseSizeMenu();
       $('#reportModal').classList.add('hidden');
     });
+  }
+
+  /* ============================================================
+     全局搜索 / 命令面板（Ctrl+K，v3.0.58 第 7 项）
+     聚合搜索：笔记 / 设备 / 操作记录 / 常用工具
+     ============================================================ */
+  const paletteState = { items: [], active: -1, seq: 0, timer: 0 };
+
+  function paletteOpen() {
+    const m = $('#commandPaletteModal');
+    return !!m && !m.classList.contains('hidden');
+  }
+
+  function openPalette() {
+    const m = $('#commandPaletteModal');
+    if (!m) return;
+    m.classList.remove('hidden');
+    paletteState.items = [];
+    paletteState.active = -1;
+    const input = $('#paletteInput');
+    if (input) { input.value = ''; setTimeout(() => { try { input.focus(); } catch (e) { /* ignore */ } }, 10); }
+    renderPalette(null, '');
+  }
+
+  function closePalette() {
+    const m = $('#commandPaletteModal');
+    if (m) m.classList.add('hidden');
+    if (paletteState.timer) { clearTimeout(paletteState.timer); paletteState.timer = 0; }
+  }
+
+  function renderPalette(groups, query) {
+    const box = $('#paletteResults');
+    if (!box) return;
+    const q = String(query || '').trim();
+    if (!q) {
+      paletteState.items = [];
+      paletteState.active = -1;
+      box.innerHTML = '<div class="palette-empty">输入关键词，同时搜索 <b>笔记</b>、<b>设备</b>、<b>操作记录</b> 与 <b>常用工具</b>。<br>' +
+        '快捷键：<b>↑ ↓</b> 选择 · <b>Enter</b> 打开 · <b>Esc</b> 关闭 · <b>Ctrl+K</b> 打开 / 关闭本面板</div>';
+      return;
+    }
+    const list = Array.isArray(groups) ? groups : [];
+    paletteState.items = [];
+    const html = [];
+    list.forEach((g) => {
+      const items = (g && Array.isArray(g.items)) ? g.items : [];
+      if (!items.length) return;
+      html.push('<div class="palette-group"><div class="palette-group-title">' + esc(g.label || g.kind || '') +
+        '<span>' + (g.total > items.length ? '共 ' + g.total + ' 条，显示前 ' + items.length + ' 条' : '') + '</span></div>');
+      items.forEach((it) => {
+        const idx = paletteState.items.length;
+        paletteState.items.push(it);
+        html.push('<button type="button" class="palette-item" data-idx="' + idx + '">' +
+          '<span class="palette-title">' + esc(it.title || '') + '</span>' +
+          (it.subtitle ? '<span class="palette-sub">' + esc(it.subtitle) + '</span>' : '') +
+          (it.detail ? '<span class="palette-detail">' + esc(it.detail) + '</span>' : '') + '</button>');
+      });
+      html.push('</div>');
+    });
+    if (!html.length) {
+      box.innerHTML = '<div class="palette-empty">没有找到与「' + esc(q) + '」匹配的笔记、设备、操作记录或常用工具。</div>';
+      return;
+    }
+    box.innerHTML = html.join('');
+    paletteState.active = 0;
+    paletteHighlight();
+  }
+
+  function paletteHighlight() {
+    const box = $('#paletteResults');
+    if (!box) return;
+    const nodes = box.querySelectorAll('.palette-item');
+    nodes.forEach((el, i) => {
+      const on = i === paletteState.active;
+      el.classList.toggle('selected', on);
+      if (on) { try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } }
+    });
+  }
+
+  function paletteMove(delta) {
+    const n = paletteState.items.length;
+    if (!n) return;
+    paletteState.active = (paletteState.active + delta + n) % n;
+    paletteHighlight();
+  }
+
+  function paletteSearch() {
+    const input = $('#paletteInput');
+    const q = input ? String(input.value || '').trim() : '';
+    const seq = ++paletteState.seq;
+    if (!q) { renderPalette(null, ''); return; }
+    api('/api/search?q=' + encodeURIComponent(q) + '&limit=8').then((r) => {
+      if (seq !== paletteState.seq || !paletteOpen()) return;
+      renderPalette((r && r.groups) || [], q);
+    }).catch((e) => {
+      if (seq !== paletteState.seq) return;
+      const box = $('#paletteResults');
+      if (box) box.innerHTML = '<div class="palette-empty">搜索失败：' + esc(e.message || e) + '</div>';
+    });
+  }
+
+  function paletteRun(item) {
+    if (!item) return;
+    const kind = String(item.kind || '');
+    if (kind === 'note') {
+      closePalette();
+      switchTab('notes');
+      notesOpenFile(item.path || item.id);
+    } else if (kind === 'device') {
+      closePalette();
+      setActiveDevice(item.id || 'local', { reload: true });
+    } else if (kind === 'fix') {
+      closePalette();
+      openRightPanel();
+      switchRpTab('ops');
+      state.opsQuery = '';
+      state.opsStatus = 'all';
+      renderOpsPanel();
+      const target = Array.from(document.querySelectorAll('#rpOps .op-card')).find((el) => el.dataset.id === item.id);
+      if (target) {
+        try { target.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+        target.classList.add('palette-target');
+        setTimeout(() => { try { target.classList.remove('palette-target'); } catch (e) { /* ignore */ } }, 1600);
+      }
+    } else if (kind === 'tool') {
+      closePalette();
+      switchTab('tools');
+      toolsLaunch(item.id);
+    }
+  }
+
+  function paletteActivate() {
+    if (paletteState.active < 0 || paletteState.active >= paletteState.items.length) return;
+    paletteRun(paletteState.items[paletteState.active]);
   }
 
   /* ============================================================

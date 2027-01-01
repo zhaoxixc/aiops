@@ -19,16 +19,30 @@ namespace WindowsAIAssistant.Native
             return dialogIcon;
         }
 
+        // v3.0.58 第 7 项：按指定显示器工作区计算弹窗客户区边界（125% / 150% 缩放或多显示器时收缩并居中于该显示器）。
+        internal static Rectangle FitDialogBounds(Rectangle workingArea, int width, int height, int minHeight)
+        {
+            int maxW = Math.Max(120, workingArea.Width - 40);
+            int maxH = Math.Max(100, workingArea.Height - 40);
+            int w = Math.Max(Math.Min(380, Math.Max(120, workingArea.Width)), Math.Min(width, maxW));
+            int h = Math.Max(Math.Min(minHeight, Math.Max(80, workingArea.Height)), Math.Min(height, maxH));
+            w = Math.Min(w, Math.Max(1, workingArea.Width));
+            h = Math.Min(h, Math.Max(1, workingArea.Height));
+            int x = workingArea.Left + Math.Max(0, (workingArea.Width - w) / 2);
+            int y = workingArea.Top + Math.Max(0, (workingArea.Height - h) / 2);
+            return new Rectangle(x, y, w, h);
+        }
+
         // Every secondary window uses the same palette, rounded cards, typography and buttons as the main window.
         private Form SurfaceDialog(string title, int width, int height, int minHeight = 180, bool resizable = false)
         {
             var area = Screen.FromControl(this).WorkingArea;
-            int w = Math.Max(380, Math.Min(width, area.Width - 40));
-            int h = Math.Max(minHeight, Math.Min(height, area.Height - 40));
-            bool inlineOwner = Visible && WindowState != FormWindowState.Minimized;
+            Rectangle bounds = FitDialogBounds(area, width, height, minHeight);
+            int w = bounds.Width;
+            int h = bounds.Height;
             var dialog = new Form
             {
-                Text = title, StartPosition = inlineOwner ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen, Font = Theme.Normal,
+                Text = title, StartPosition = FormStartPosition.Manual, Font = Theme.Normal,
                 ForeColor = Theme.Ink, BackColor = Theme.Background, FormBorderStyle = resizable ? FormBorderStyle.Sizable : FormBorderStyle.FixedDialog,
                 MinimizeBox = false, MaximizeBox = resizable, ShowInTaskbar = false, ShowIcon = true,
                 Padding = new Padding(20, 14, 20, 16), Icon = SharedDialogIcon(),
@@ -36,6 +50,12 @@ namespace WindowsAIAssistant.Native
                 ClientSize = new Size(w, h)
             };
             if (resizable) dialog.MinimumSize = new Size(Math.Min(900, w) + 16, Math.Min(600, h) + 39);
+            // 多显示器场景：按所属主窗口所在显示器工作区居中，且整个窗口（含标题栏 / 边框）不超出工作区
+            int sx = bounds.X + (bounds.Width - dialog.Width) / 2;
+            int sy = bounds.Y + (bounds.Height - dialog.Height) / 2;
+            sx = Math.Max(area.Left, Math.Min(sx, Math.Max(area.Left, area.Right - dialog.Width)));
+            sy = Math.Max(area.Top, Math.Min(sy, Math.Max(area.Top, area.Bottom - dialog.Height)));
+            dialog.Location = new Point(sx, sy);
             dialog.HandleCreated += delegate { Theme.ApplyTitleBar(dialog, Theme.Current == "night"); };
             dialog.Shown += delegate { Motion.FadeIn(dialog); };
             return dialog;
@@ -492,7 +512,6 @@ namespace WindowsAIAssistant.Native
             if (!ready || closing) return;
             using (var dialog = SurfaceDialog("关于 Windows AI助手-管理端", 500, 274))
             {
-                if (!Visible || WindowState == FormWindowState.Minimized) dialog.StartPosition = FormStartPosition.CenterScreen;
                 var layout = Stack(22, 178, 44);
                 var hero = DialogHero("AI", "Windows AI助手", "原生 WinForms · Direct2D / DirectWrite · Python 后端");
                 Place(layout, 0, hero);

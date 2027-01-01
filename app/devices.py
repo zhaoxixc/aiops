@@ -259,6 +259,9 @@ def sanitize(device: dict) -> dict:
         "group_name": group["name"] if group else "",
         "code_type": _normalize_code_type(device.get("code_type")),
         "code_mac": format_mac_display(device.get("code_mac")),
+        # 最近一次成功连接协商出的传输协议：v4（AES-256-GCM）/ v3（加密）/ v2（未加密）
+        "transport": str(device.get("transport") or "").strip().lower()
+        if str(device.get("transport") or "").strip().lower() in ("v4", "v3", "v2") else "",
     }
 
 
@@ -272,8 +275,20 @@ def code_type_hint(device: dict) -> str:
     return ""
 
 
+def transport_label(transport) -> str:
+    """设备卡片传输加密状态文案（v3.0.58 第 1 项）：取最近一次成功连接的协商协议。"""
+    t = str(transport or "").lower()
+    if t == "v4":
+        return "加密 v4"
+    if t == "v3":
+        return "加密 v3"
+    if t == "v2":
+        return "未加密 v2"
+    return ""
+
+
 def device_matches(device: dict, query: str) -> bool:
-    """按关键字搜索设备：名称 / IP / 端口 / 主机名 / 系统 / 用户 / 分组 / MAC / 配对码来源。
+    """按关键字搜索设备：名称 / IP / 端口 / 主机名 / 系统 / 用户 / 分组 / MAC / 配对码来源 / 传输加密。
 
     多个关键字用空格分隔时要求全部命中（不区分大小写）。
     """
@@ -282,12 +297,13 @@ def device_matches(device: dict, query: str) -> bool:
         return True
     ctype = _normalize_code_type((device or {}).get("code_type"))
     mac = format_mac_display(device.get("code_mac"))
+    transport = str((device or {}).get("transport") or "")
     parts = [
         device.get("name"), device.get("host"), device.get("hostname"), device.get("os"),
         device.get("user"), device.get("group_name"), mac, mac.replace(":", ""), device.get("id"),
         device.get("port"), device.get("code"),
         ctype, ("mac" if ctype == "mac" else ""), ("随机" if ctype == "random" else ""),
-        code_type_hint(device),
+        code_type_hint(device), transport, transport_label(transport),
     ]
     hay = " ".join(str(p) for p in parts if p not in (None, "")).lower()
     return all(tok in hay for tok in q.split())
@@ -397,18 +413,28 @@ def list_devices(ping: bool = False) -> list:
                 _ping_cache[e["id"]] = (time.time(), _cache_entry(True, data=data))
                 e["online"], e["error_kind"], e["error"] = True, "", ""
                 e["last_online_at"] = now_str()
-                # 在线心跳顺带刷新配对码类型（MAC / 随机），旧设备记录无需手动重连即可显示提示
+                # 记录本次成功协商出的传输协议（v4 AES-256-GCM / v3 加密 / v2 未加密）
+                transport = remote.transport_label(dev or {}) or str(data.get("transport") or "")
+                if transport in ("v4", "v3", "v2"):
+                    e["transport"] = transport
+                # 在线心跳顺带刷新配对码类型（MAC / 随机）与传输协议，旧设备记录无需手动重连即可显示
                 ctype, cmac = _code_meta_from_info(data, str((dev or {}).get("code") or ""))
-                if ctype and (e.get("code_type") != ctype or e.get("code_mac") != cmac):
+                need_meta = ctype and (e.get("code_type") != ctype or e.get("code_mac") != cmac)
+                need_transport = transport in ("v4", "v3", "v2") and str((dev or {}).get("transport") or "") != transport
+                if need_meta or need_transport:
                     with _lock:
                         cur = _load()
                         for d in cur:
                             if d.get("id") == e["id"]:
-                                d["code_type"] = ctype
-                                d["code_mac"] = cmac
+                                if need_meta:
+                                    d["code_type"] = ctype
+                                    d["code_mac"] = cmac
+                                if need_transport:
+                                    d["transport"] = transport
                                 _save(cur)
                                 break
-                    e["code_type"], e["code_mac"] = ctype, cmac
+                    if need_meta:
+                        e["code_type"], e["code_mac"] = ctype, cmac
             except Exception as exc:  # noqa: BLE001
                 kind = getattr(exc, "kind", "error") or "error"
                 msg = str(exc)[:200]
@@ -477,6 +503,7 @@ def add_device(host: str, port: int, code: str, name: str = "", device_id: str =
             "code": code,
             "code_type": ctype,
             "code_mac": cmac,
+            "transport": remote.transport_label(probe) or str((existing or {}).get("transport") or ""),
             "group_id": gid,
             "info": {
                 "hostname": info.get("hostname") or "",
@@ -565,6 +592,9 @@ def reconnect_device(device_id: str) -> dict:
                 if ctype:
                     d["code_type"] = ctype
                     d["code_mac"] = cmac
+                transport = remote.transport_label(dev) or str(info.get("transport") or "")
+                if transport in ("v4", "v3", "v2"):
+                    d["transport"] = transport
                 d["last_online_at"] = now_str()
                 saved = dict(d)
                 break

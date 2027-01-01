@@ -34,7 +34,8 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from app import __version__, audit, checks, data_backup, devices, fixes, maintenance, notes, probes, quick_tools, remote, secret, ssh_terminal, state  # noqa: E402
+from app import __version__, audit, checks, data_backup, devices, fixes, maintenance, notes, probes, quick_tools, remote, secret, ssh_terminal, state
+from app import search as global_search  # noqa: E402 # noqa: E402
 from app.ps_runner import is_admin, run_script, set_active_device, set_cancel_event  # noqa: E402
 from app.util import (DATA_DIR, FROZEN, WEB_DIR, clear_recovery_notes, get_recovery_notes,  # noqa: E402
                       load_json, local_ipv4, save_json, truncate)
@@ -380,6 +381,11 @@ class Handler(BaseHTTPRequestHandler):
                 page = audit.query_events(limit_n, dev_id, event, since, until, offset_n)
                 self._send_json({"ok": True, **page, "path": audit.audit_path_text(),
                                  "integrity": audit.verify_chain()})
+            elif path == "/api/remote/security":
+                self._send_json({"ok": True, **remote.security_status()})
+            elif path == "/api/remote/audit/anchor":
+                self._send_json({"ok": True, "anchors": audit.list_anchors(100),
+                                 "status": audit.verify_anchors()})
             elif path == "/api/data/backups":
                 self._send_json({"ok": True, **data_backup.list_backups(), "archive": fixes.archive_info()})
             elif path == "/api/data/backup/download":
@@ -484,6 +490,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(notes.list_notes())
             elif path == "/api/notes/search":
                 self._api_notes_search(qs)
+            elif path == "/api/search":
+                q = str((qs.get("q") or [""])[0] or "")
+                try:
+                    limit_n = int((qs.get("limit") or ["8"])[0])
+                except (TypeError, ValueError):
+                    limit_n = 8
+                self._send_json(global_search.search_all(q, limit_n))
+            elif path == "/api/notes/draft":
+                rel = str((qs.get("path") or [""])[0] or "")
+                if not rel:
+                    self._send_json({"ok": False, "error": "缺少笔记路径"}, 400)
+                    return
+                try:
+                    self._send_json(notes.get_draft(rel))
+                except FileNotFoundError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": "读取草稿失败：%s" % secret.redact_text(str(exc))}, 500)
             elif path == "/api/notes/history":
                 self._api_notes_history(qs)
             elif path == "/api/notes/history/read":
@@ -763,6 +789,23 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"ok": False, "error": f"还原数据备份失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/remote/security":
+                body = self._read_json()
+                try:
+                    if "allow_legacy_v2" in body:
+                        state.update_config({"remote": {"allow_legacy_v2": bool(body.get("allow_legacy_v2"))}})
+                        remote.clear_transport_cache()
+                    self._send_json({"ok": True, **remote.security_status()})
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": "保存远程传输安全设置失败：%s" % secret.redact_text(str(exc))}, 400)
+            elif path == "/api/remote/audit/anchor":
+                body = self._read_json()
+                try:
+                    anchor = audit.create_anchor(str(body.get("label") or "manual"))
+                    self._send_json({"ok": True, "anchor": anchor, "anchors": audit.list_anchors(100),
+                                     "status": audit.verify_anchors()})
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": "导出审计锚点失败：%s" % secret.redact_text(str(exc))}, 400)
             elif path == "/api/config/test":
                 self._api_config_test()
             elif path == "/api/maintenance/open-data-dir":
@@ -1254,6 +1297,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_notes_post(self, path: str) -> None:
         body = self._read_json()
+        if path in ("/api/notes/draft", "/api/notes/draft/discard"):
+            try:
+                if path == "/api/notes/draft":
+                    result = notes.save_draft(body.get("path"),
+                                              body.get("content") if body.get("content") is not None else "")
+                else:
+                    result = notes.discard_draft(body.get("path"))
+            except FileNotFoundError as exc:
+                self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"ok": False, "error": "保存草稿失败：%s" % secret.redact_text(str(exc))}, 500)
+            else:
+                self._send_json(result)
+            return
         if path == "/api/notes/open-dir":
             try:
                 info = notes.open_directory()

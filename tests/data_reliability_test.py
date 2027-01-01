@@ -256,7 +256,7 @@ def test_data_backup():
 
 
 def test_schema_migration():
-    print("== 3. 数据 schema v2 迁移与迁移前自动备份 ==")
+    print("== 3. 数据 schema v2/v3 迁移与迁移前自动备份 ==")
     # 构造 v1 数据目录：部分顶层文件类型损坏
     state.SCHEMA_PATH.write_text(json.dumps({"version": 1, "updated_at": "2026-01-01 00:00:00"}), encoding="utf-8")
     (DATA_DIR / "devices.json").write_text("{}", encoding="utf-8")
@@ -270,12 +270,14 @@ def test_schema_migration():
     new_backups = after_backups - before_backups
     history = info.get("migration_history") or []
     last = history[-1] if history else {}
-    check("ensure_schema 从 v1 升级到 v2 并记录 migrated_from / migration_history / 自动备份",
-          info.get("version") == 2 and info.get("migrated_from") == 1
+    v2_entry = next((h for h in history if h.get("version") == 2), {})
+    check("ensure_schema 从 v1 升级到 v3 并记录 migrated_from / migration_history / 自动备份",
+          info.get("version") == 3 and info.get("migrated_from") == 1
           and info.get("backup", "").endswith("-schema-v1.zip") and len(new_backups) >= 1
-          and last.get("version") == 2 and "normalized" in (last.get("detail") or {}),
+          and last.get("version") == 3 and "storage" in (last.get("detail") or {})
+          and "normalized" in (v2_entry.get("detail") or {}),
           str(info)[:320])
-    normalized = (last.get("detail") or {}).get("normalized") or {}
+    normalized = (v2_entry.get("detail") or {}).get("normalized") or {}
     check("迁移规范化类型错误的顶层文件并保留合法数据",
           "devices.json" in normalized and "ui_state.json" in normalized
           and "device_history/broken.json" in normalized
@@ -290,15 +292,15 @@ def test_schema_migration():
     check("迁移前备份保留迁移前的原始文件内容", raw_devices == "{}", raw_devices)
     info2 = state.ensure_schema()
     check("ensure_schema 再次调用幂等（不重复迁移 / 不新增备份）",
-          info2.get("version") == 2 and info2.get("migration_history") == history
+          info2.get("version") == 3 and info2.get("migration_history") == history
           and len({b["name"] for b in data_backup.list_backups()["backups"]}) == len(after_backups), str(info2)[:200])
-    # 全新数据目录直接为 v2
+    # 全新数据目录直接为 v3
     fresh = Path(tempfile.mkdtemp(prefix="itexe_schema_fresh_"))
     try:
         with patch.object(state, "SCHEMA_PATH", fresh / "data_schema.json"):
             fresh_info = state.ensure_schema()
-        check("全新数据目录 ensure_schema 直接写入 schema v2",
-              fresh_info.get("version") == 2 and (fresh / "data_schema.json").exists(), str(fresh_info))
+        check("全新数据目录 ensure_schema 直接写入 schema v3",
+              fresh_info.get("version") == 3 and (fresh / "data_schema.json").exists(), str(fresh_info))
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
 
@@ -309,12 +311,28 @@ def test_audit_chain():
     recs = [audit.log_event("remote_call", device_id="dev-chain", method="ping", ok=True, seq=i) for i in range(5)]
     links_ok = recs[0].get("chain_prev") == "" and all(
         recs[i].get("chain_prev") == recs[i - 1].get("chain_hash") for i in range(1, len(recs)))
-    check("审计记录写入 SHA-256 哈希链（首条 prev 为空，后续 prev 链接前一条 hash）",
-          all(len(str(r.get("chain_hash") or "")) == 64 for r in recs) and links_ok, str(recs[0])[:240])
+    check("审计记录写入 HMAC-SHA256 哈希链（首条 prev 为空，后续 prev 链接前一条 hash；密钥 DPAPI 保护）",
+          all(len(str(r.get("chain_hash") or "")) == 64 for r in recs) and links_ok
+          and all(r.get("chain_alg") == "hmac-sha256-v2" for r in recs)
+          and audit.CHAIN_KEY_PATH.exists()
+          and "dpapi:v1:" in audit.CHAIN_KEY_PATH.read_text(encoding="utf-8"), str(recs[0])[:240])
     v1 = audit.verify_chain()
-    check("verify_chain 校验通过并返回 checked=%d / legacy=0 / head_matches=True" % len(recs),
+    check("verify_chain 校验通过并返回 checked=%d / legacy=0 / head_matches=True / hmac_checked=5" % len(recs),
           v1.get("ok") is True and v1.get("checked") == 5 and v1.get("legacy") == 0
-          and v1.get("broken") == 0 and v1.get("head_matches") is True, str(v1))
+          and v1.get("broken") == 0 and v1.get("head_matches") is True
+          and v1.get("hmac_checked") == 5 and v1.get("unverified") == 0, str(v1))
+    anchor = audit.create_anchor("unit-test")
+    anchor_status = audit.verify_anchors()
+    check("create_anchor 导出审计锚点（链头/条数/时间/HMAC）并可被 verify_anchors 校验",
+          anchor.get("head") == audit._read_chain_head() and anchor.get("checked") == 5
+          and anchor.get("valid") is True and anchor_status.get("ok") is True
+          and anchor_status.get("latest_matched") is True
+          and any(a.get("name") == anchor.get("name") for a in audit.list_anchors()),
+          str(anchor)[:220])
+    v_anchor = audit.verify_chain()
+    check("verify_chain 结果附带 anchors 统计且最新锚点与当前链匹配",
+          (v_anchor.get("anchors") or {}).get("count", 0) >= 1
+          and (v_anchor.get("anchors") or {}).get("latest_matched") is True, str(v_anchor.get("anchors")))
     page = audit.query_events(limit=10, device_id="dev-chain")
     check("query_events 返回带 chain_hash 的记录且缓存命中结果一致",
           page.get("total") == 5 and all(len(str(e.get("chain_hash") or "")) == 64 for e in page.get("entries", []))
@@ -359,6 +377,24 @@ def test_audit_chain():
     v6 = audit.verify_chain()
     check("clear_events 重置哈希链与校验缓存（ok=True / checked=0）",
           v6.get("ok") is True and v6.get("checked") == 0 and audit._read_chain_head() == "", str(v6))
+
+    # 密钥不可用（例如换机 / 密钥文件缺失）：HMAC 记录计 unverified 而非 broken
+    for i in range(3):
+        audit.log_event("remote_call", device_id="dev-key", seq=i)
+    key_backup = audit.CHAIN_KEY_PATH.read_text(encoding="utf-8")
+    audit.CHAIN_KEY_PATH.unlink()
+    try:
+        v_nokey = audit.verify_chain()
+        check("审计链密钥不可用时 HMAC 记录计 unverified 而非 broken（ok 仍为 True）",
+              v_nokey.get("ok") is True and v_nokey.get("checked") == 3 and v_nokey.get("broken") == 0
+              and v_nokey.get("unverified") == 3 and v_nokey.get("hmac_checked") == 0, str(v_nokey))
+    finally:
+        audit.CHAIN_KEY_PATH.write_text(key_backup, encoding="utf-8")
+    v_keyback = audit.verify_chain()
+    check("恢复密钥文件后 HMAC 链重新校验通过（hmac_checked=3）",
+          v_keyback.get("ok") is True and v_keyback.get("hmac_checked") == 3
+          and v_keyback.get("unverified") == 0, str(v_keyback))
+    audit.clear_events()
 
 
 def test_http_apis():
@@ -459,10 +495,13 @@ def test_http_apis():
         st, raw = _http_call(port, "POST", "/api/data/restore", {"name": name, "confirm": True})
         rs = json.loads(raw)
         ui_after = json.loads((DATA_DIR / "ui_state.json").read_text(encoding="utf-8")) if (DATA_DIR / "ui_state.json").exists() else None
-        check("POST /api/data/restore 校验还原成功并创建 pre-restore 安全备份",
+        check("POST /api/data/restore 校验还原成功并创建 pre-restore 安全备份，返回 audit_integrity 与 storage 重建结果",
               st == 200 and rs.get("ok") and (rs.get("result") or {}).get("restored", 0) >= 1
               and (rs.get("result") or {}).get("safety_backup", "").startswith("data-backup-")
-              and ui_after == {}, str(rs)[:240] + " ui=" + str(ui_after))
+              and isinstance((rs.get("result") or {}).get("audit_integrity"), dict)
+              and (rs.get("result") or {}).get("audit_integrity", {}).get("ok") is True
+              and isinstance((rs.get("result") or {}).get("storage"), dict)
+              and ui_after == {}, str(rs)[:300] + " ui=" + str(ui_after))
 
         # ---- 审计完整性字段
         audit.clear_events()
@@ -473,9 +512,134 @@ def test_http_apis():
               st == 200 and au.get("ok") and (au.get("integrity") or {}).get("ok") is True
               and (au.get("integrity") or {}).get("checked") == 1
               and len(au.get("entries") or []) == 1, str(au)[:260])
+
+        # ---- 远程传输安全设置接口
+        st, raw = _http_call(port, "GET", "/api/remote/security")
+        sec = json.loads(raw)
+        check("GET /api/remote/security 返回 v4/v3/v2 协议与回退设置 / AES-GCM 实现",
+              st == 200 and sec.get("ok") and sec.get("preferred_protocol") == "v4"
+              and sec.get("allow_legacy_v2") is True and sec.get("aes_gcm_backend") in ("cng", "python")
+              and "v4" in (sec.get("protocols") or []) and "v2" in (sec.get("protocols") or []), str(sec)[:220])
+        st, raw = _http_call(port, "POST", "/api/remote/security", {"allow_legacy_v2": False})
+        sec2 = json.loads(raw)
+        st2, raw2 = _http_call(port, "GET", "/api/config")
+        cfg_after = json.loads(raw2)
+        check("POST /api/remote/security 保存 allow_legacy_v2=false 到设置项并可读回",
+              st == 200 and sec2.get("allow_legacy_v2") is False and sec2.get("require_v3") is True
+              and ((cfg_after.get("remote") or {}).get("allow_legacy_v2") is False), str(sec2)[:200])
+        st, raw = _http_call(port, "POST", "/api/remote/security", {"allow_legacy_v2": True})
+        check("POST /api/remote/security 可恢复 allow_legacy_v2=true", st == 200 and json.loads(raw).get("allow_legacy_v2") is True)
+
+        # ---- 审计锚点接口
+        st, raw = _http_call(port, "POST", "/api/remote/audit/anchor", {"label": "http-anchor"})
+        an = json.loads(raw)
+        check("POST /api/remote/audit/anchor 导出锚点并返回列表与校验状态",
+              st == 200 and an.get("ok") and (an.get("anchor") or {}).get("head") == audit._read_chain_head()
+              and (an.get("anchor") or {}).get("valid") is True
+              and (an.get("status") or {}).get("latest_matched") is True
+              and any(a.get("name") == (an.get("anchor") or {}).get("name") for a in an.get("anchors") or []),
+              str(an)[:240])
+        st, raw = _http_call(port, "GET", "/api/remote/audit/anchor")
+        an2 = json.loads(raw)
+        check("GET /api/remote/audit/anchor 返回锚点列表与 verify_anchors 状态",
+              st == 200 and an2.get("ok") and len(an2.get("anchors") or []) >= 1
+              and (an2.get("status") or {}).get("ok") is True, str(an2)[:200])
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_sqlite_storage():
+    print("== 6. SQLite 存储层（操作记录 / 按主机历史 / 审计索引）/ 外部改动检测 / 备份还原 ==")
+    from app import storage  # noqa: E402
+    state.ensure_schema()
+    check("schema v3 迁移生成 data/itexe.db 并记录元数据",
+          storage.DB_PATH.exists() and storage.db_info().get("bytes", 0) > 0
+          and storage.db_info().get("schema") == storage.DB_SCHEMA_VERSION, str(storage.db_info()))
+
+    # 操作记录：写入后 SQLite 可读；外部直接改 JSON 文件时重新导入
+    state.save_fixes([{"id": "s1", "title": "第一项", "status": "done"}])
+    via_db = storage.load_fixes(state.FIXES_PATH, state._fixes_file_sig())
+    check("操作记录写入 JSON 镜像同时同步 SQLite（load_fixes 返回一致）",
+          len(via_db) == 1 and via_db[0].get("id") == "s1", str(via_db))
+    state.FIXES_PATH.write_text(json.dumps([{"id": "ext1", "title": "外部编辑"}, {"id": "ext2", "title": "外部2"}],
+                                           ensure_ascii=False), encoding="utf-8")
+    state.reset_caches()
+    ext = state.load_fixes()
+    via_db2 = storage.load_fixes(state.FIXES_PATH, state._fixes_file_sig())
+    check("外部直接修改 fixes.json 被签名对比检测并重新导入 SQLite",
+          [f.get("id") for f in ext] == ["ext1", "ext2"] and [f.get("id") for f in via_db2] == ["ext1", "ext2"])
+
+    # 本机历史
+    state.reset_history()
+    msgs = [{"role": "user", "content": "问题一"}, {"role": "assistant", "content": "回答一"}]
+    state.set_history(msgs)
+    state.reset_caches()
+    check("本机历史写入后从 SQLite / 镜像恢复一致",
+          state.get_history() == msgs
+          and storage.load_history(state.HISTORY_PATH, state._history_file_sig("local")) == msgs)
+    state.HISTORY_PATH.write_text(json.dumps([{"role": "user", "content": "外部历史"}], ensure_ascii=False),
+                                  encoding="utf-8")
+    state.reset_caches()
+    check("外部修改 history.json 后重新导入 SQLite 并反映到 get_history",
+          state.get_history() == [{"role": "user", "content": "外部历史"}])
+
+    # 按主机历史
+    did = "dev-sql-1"
+    dev_msgs = [{"role": "user", "content": "远程问题"}, {"role": "assistant", "content": "远程回答"}]
+    state.set_history(dev_msgs, device_id=did)
+    state.reset_caches()
+    dpath = state._device_history_path(did)
+    check("按主机历史独立写入 device_history 并同步 SQLite",
+          dpath.exists() and state.get_history(device_id=did) == dev_msgs
+          and storage.load_history(dpath, state._history_file_sig(did)) == dev_msgs)
+    dpath.write_text(json.dumps(dev_msgs + [{"role": "user", "content": "追加"}], ensure_ascii=False),
+                     encoding="utf-8")
+    state.reset_caches()
+    check("外部修改 device_history 文件后重新导入", len(state.get_history(device_id=did)) == 3)
+
+    # 审计日志 SQLite 索引
+    audit.clear_events()
+    for i in range(6):
+        audit.log_event("remote_call", device_id="dev-sql", method="run_json", ok=True, seq=i)
+    db_events = storage.audit_load_events(audit._audit_paths(), audit._file_sigs())
+    api_events = audit.query_events(limit=20, device_id="dev-sql").get("entries") or []
+    check("审计日志写入后 SQLite 索引与 query_events 结果一致（最新在前）",
+          len(db_events) == 6 and [e.get("seq") for e in db_events] == [5, 4, 3, 2, 1, 0]
+          and [e.get("seq") for e in api_events] == [5, 4, 3, 2, 1, 0],
+          str([e.get("seq") for e in db_events]))
+    for i in range(6, 10):
+        audit.log_event("remote_call", device_id="dev-sql", method="run_json", ok=True, seq=i)
+    db_events2 = storage.audit_load_events(audit._audit_paths(), audit._file_sigs())
+    check("审计日志追加后 SQLite 增量同步保持顺序与总数",
+          len(db_events2) == 10 and db_events2[0].get("seq") == 9 and db_events2[-1].get("seq") == 0,
+          str([e.get("seq") for e in db_events2])[:120])
+    text = audit.AUDIT_PATH.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    rec = json.loads(lines[0])
+    rec["event"] = "tampered_sql"
+    lines[0] = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
+    audit.AUDIT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    db_events3 = storage.audit_load_events(audit._audit_paths(), audit._file_sigs())
+    check("直接改写审计日志文件后 SQLite 索引重建并反映改动",
+          db_events3[-1].get("event") == "tampered_sql" and audit.verify_chain().get("broken", 0) >= 1,
+          str(db_events3[-1])[:120])
+
+    # 备份包含 SQLite / 锚点 / 密钥；还原后重建索引并返回 audit_integrity
+    audit.clear_events()
+    audit.log_event("remote_call", device_id="dev-sql", method="ping", ok=True)
+    audit.create_anchor("backup-anchor")
+    info = data_backup.create_backup(label="sqlite")
+    with zipfile.ZipFile(data_backup.DATA_BACKUP_DIR / info["name"]) as zf:
+        names = set(zf.namelist())
+    check("数据备份包含 itexe.db / audit_anchors 锚点 / remote_audit_chain_key.dat / remote_audit_chain.json",
+          {"itexe.db", "remote_audit_chain_key.dat", "remote_audit_chain.json"} <= names
+          and any(n.startswith("audit_anchors/anchor-") for n in names), str(sorted(names))[:200])
+    res = data_backup.restore_backup(info["name"])
+    check("还原后按镜像重建 SQLite 并返回 audit_integrity（HMAC 链校验通过）",
+          (res.get("storage") or {}).get("storage") == "sqlite"
+          and (res.get("audit_integrity") or {}).get("ok") is True
+          and (res.get("audit_integrity") or {}).get("checked", 0) >= 1, str(res)[:260])
 
 
 def main():
@@ -485,6 +649,7 @@ def main():
         test_schema_migration()
         test_audit_chain()
         test_http_apis()
+        test_sqlite_storage()
         print(f"\n数据可靠性与发布元数据测试全部通过：{passed} 项检查")
     finally:
         if not os.environ.get("ITEXE_KEEP_TEST_DATA"):

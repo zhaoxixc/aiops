@@ -1,10 +1,13 @@
 """数据目录备份与还原：ZIP + manifest.json + 逐文件 SHA256。
 
 - 备份范围：数据目录顶层 JSON / JSONL 文件（config / devices / fixes / history / report / session /
-  ui_state / data_schema / device_sessions / quick_tools / ssh_connections 等）、client_id、
-  notes/ 与 device_history/；不包含运行缓存、截图、备份目录、日志与历史图片。
+  ui_state / data_schema / device_sessions / quick_tools / ssh_connections / remote_audit_chain.json 等）、
+  client_id、itexe.db（SQLite 索引）、remote_audit_chain_key.dat（DPAPI 保护的审计 HMAC 密钥）、
+  notes/、device_history/ 与 audit_anchors/；不包含运行缓存、截图、备份目录、日志与历史图片。
 - 保留最近 20 份 data_backups/data-backup-*.zip；还原前自动再做一份 pre-restore 安全备份，
-  逐文件校验 SHA256 与路径安全（禁止绝对路径 / 路径穿越 / 非白名单目录），完成后清理内存缓存并补跑 schema 迁移。
+  逐文件校验 SHA256 与路径安全（禁止绝对路径 / 路径穿越 / 非白名单目录），完成后清理内存缓存、
+  补跑 schema 迁移、按还原后的镜像文件重建 SQLite 索引并返回 audit_integrity（审计链校验结果）。
+- auto_backup_if_due()：按维护策略（data_backup_enabled / data_backup_interval_hours）定期自动备份。
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +31,8 @@ MANIFEST_NAME = "manifest.json"
 _BACKUP_KIND = "itexe-data-backup"
 _NAME_RE = re.compile(r"^data-backup-[0-9A-Za-z._-]+\.zip$")
 _TOP_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl?$")
-_INCLUDE_DIRS = ("notes", "device_history")
+_TOP_SPECIAL = ("client_id", "itexe.db", "remote_audit_chain_key.dat")
+_INCLUDE_DIRS = ("notes", "device_history", "audit_anchors")
 _EXCLUDED_DIRS = ("backups", "data_backups", "tmp", "screenshots", "hostinfo", "history_images", "archive", "__pycache__")
 _lock = threading.RLock()
 
@@ -54,7 +59,7 @@ def _collect_files(data_dir: Path) -> list[tuple[str, Path]]:
         if not path.is_file():
             continue
         name = path.name
-        if name == "client_id" or (_TOP_FILE_RE.match(name) and not name.endswith(".tmp")):
+        if name in _TOP_SPECIAL or (_TOP_FILE_RE.match(name) and not name.endswith(".tmp")):
             files.append((name, path))
     for dirname in _INCLUDE_DIRS:
         folder = data_dir / dirname
@@ -136,6 +141,7 @@ def create_backup(label: str = "manual") -> dict:
                 manifest = {
                     "schema": 1, "kind": _BACKUP_KIND, "created_at": now_str(), "label": slug,
                     "data_schema_version": schema_version, "files": entries,
+                    "includes": list(_INCLUDE_DIRS), "special": list(_TOP_SPECIAL),
                     "excluded": list(_EXCLUDED_DIRS), "tool": "data_backup.py",
                 }
                 zf.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -209,7 +215,7 @@ def _safe_rel(rel: str) -> bool:
     if any(part in ("", ".", "..") for part in parts):
         return False
     if len(parts) == 1:
-        return parts[0] == "client_id" or bool(_TOP_FILE_RE.match(parts[0]))
+        return parts[0] in _TOP_SPECIAL or bool(_TOP_FILE_RE.match(parts[0]))
     return parts[0] in _INCLUDE_DIRS
 
 
@@ -268,8 +274,55 @@ def restore_backup(name: str, safety_backup: bool = True) -> dict:
             _state.ensure_schema()
         except Exception:  # noqa: BLE001
             pass
+        storage_info: dict = {}
+        try:
+            from . import storage as _storage
+            storage_info = _storage.rebuild_from_files()
+        except Exception:  # noqa: BLE001
+            storage_info = {}
+        audit_integrity: dict = {}
+        try:
+            from . import audit as _audit
+            audit_integrity = _audit.verify_chain()
+        except Exception:  # noqa: BLE001
+            audit_integrity = {}
         return {
             "name": path.name, "restored": len(restored), "files": restored,
             "safety_backup": safety,
             "data_schema_version": int(manifest.get("data_schema_version") or 0),
+            "storage": storage_info,
+            "audit_integrity": audit_integrity,
         }
+
+
+def latest_backup_mtime() -> float:
+    """最近一份数据备份的修改时间（没有备份返回 0）。"""
+    try:
+        paths = sorted(DATA_BACKUP_DIR.glob("data-backup-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        return float(paths[0].stat().st_mtime) if paths else 0.0
+    except OSError:
+        return 0.0
+
+
+def auto_backup_if_due() -> dict | None:
+    """按维护策略定期自动备份：到达间隔（data_backup_interval_hours）且开关开启时创建 auto 备份。"""
+    try:
+        from . import maintenance
+        policy = maintenance.get_policy()
+    except Exception:  # noqa: BLE001
+        policy = {"data_backup_enabled": 1, "data_backup_interval_hours": 24}
+    try:
+        if not int(policy.get("data_backup_enabled", 1)):
+            return None
+        hours = float(policy.get("data_backup_interval_hours", 24))
+    except (TypeError, ValueError):
+        hours = 24.0
+    if hours <= 0:
+        return None
+    latest = latest_backup_mtime()
+    if latest and (time.time() - latest) < hours * 3600.0:
+        return None
+    try:
+        return create_backup(label="auto")
+    except Exception:  # noqa: BLE001
+        return None

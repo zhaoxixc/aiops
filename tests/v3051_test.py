@@ -419,7 +419,7 @@ def main():
         "grid.SetColumnSpan(logCard, 2);",
         "Place(layout, 12, result);",
         "Place(layout, 10, DialogActionBar(cleanTmp, cleanShots, cleanHost, cleanLogs, cleanBackups));",
-        "Place(layout, 14, DialogFooter(new Button[] { openDir, auditBtn }, new Button[] { savePolicy, close }));",
+        "Place(layout, 14, DialogFooter(new Button[] { openDir, auditBtn, backupsBtn }, new Button[] { savePolicy, close }));",
         'Btn("远程审计…", (s, e) => OpenAuditLog(dlg))',
     ))
     nat_absent = present(nat_dialogs, ("Place(layout, 12, DialogActions(openDir, auditBtn, savePolicy, close));",))
@@ -450,7 +450,7 @@ def main():
         "_clean_btn_w = (664 - 4 * 8) // 5",
         "if _clean_text_w + 16 > _clean_btn_w:",
         "width=_clean_btn_w)", "b_close.pack(side=\"right\")", "b_save.pack(side=\"right\", padx=(0, 6))",
-        "self._maint_footer_left = [b_data, b_audit]", "self._maint_footer_right = [b_save, b_close]",
+        "self._maint_footer_left = [b_data, b_audit, b_backups_dlg]", "self._maint_footer_right = [b_save, b_close]",
         'PillButton(clean_row2, "远程审计…", command=self.open_audit_dialog',
         'PillButton(clean_row2, "保存保留策略", command=save_policy_clicked',
     ))

@@ -395,6 +395,7 @@ class NotesWindow:
         self._suppress_search = False
         self._auto_job = None
         self._link_job = None
+        self._draft_job = None
         self._auto_saved_at = ""
         self._side_collapsed = False
 
@@ -1046,6 +1047,30 @@ class NotesWindow:
             return
         self._save_core(silent=True, auto=True)
 
+    # v3.0.58 第 7 项：未保存草稿（data/notes/.meta/drafts）—— 自动保存到笔记前先落草稿，异常关闭后可恢复
+    def _cancel_draft_save(self):
+        if self._draft_job is not None:
+            try:
+                self.root.after_cancel(self._draft_job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._draft_job = None
+
+    def _schedule_draft_save(self):
+        self._cancel_draft_save()
+        if self.closed or not self.current_path or not self.dirty:
+            return
+        self._draft_job = self.root.after(1500, self._draft_tick)
+
+    def _draft_tick(self):
+        self._draft_job = None
+        if self.closed or not self.current_path or not self.dirty:
+            return
+        try:
+            notes.save_draft(self.current_path, self._serialize_rich())
+        except Exception:  # noqa: BLE001
+            pass
+
     def _mark_dirty(self):
         if self._loading_editor or not self.current_path:
             return
@@ -1054,6 +1079,7 @@ class NotesWindow:
             self._auto_saved_at = ""
             self._update_header()
         self._schedule_auto_save()
+        self._schedule_draft_save()
         self._schedule_link_tags()
 
     # ------------------------------------------------------------------ 富文本：加载 / 序列化
@@ -1281,6 +1307,7 @@ class NotesWindow:
     def _set_editor_text(self, content: str):
         self._loading_editor = True
         self._cancel_auto_save()
+        self._cancel_draft_save()
         self._auto_saved_at = ""
         self._code_typing_line = None
         try:
@@ -1331,6 +1358,13 @@ class NotesWindow:
         if ans:
             return self.save()
         self.dirty = False
+        self._cancel_auto_save()
+        self._cancel_draft_save()
+        try:
+            if self.current_path:
+                notes.discard_draft(self.current_path)
+        except Exception:  # noqa: BLE001
+            pass
         self._update_header()
         return True
 
@@ -1349,6 +1383,31 @@ class NotesWindow:
             show_toast(self.host, f"打开笔记失败：{exc}", 3600)
             return False
         self._load_note_data(data)
+        # v3.0.58 第 7 项：检测未保存草稿并询问是否恢复
+        try:
+            _draft_info = notes.get_draft(self.current_path)
+            draft = (_draft_info or {}).get("draft") if isinstance(_draft_info, dict) else None
+        except Exception:  # noqa: BLE001
+            draft = None
+        if isinstance(draft, dict) and str(draft.get("content") or "") != str(data.get("content") or ""):
+            restore = False
+            try:
+                restore = bool(messagebox.askyesno(
+                    "恢复未保存草稿",
+                    f"检测到这篇笔记有未保存的草稿（{draft.get('updated_at') or '未知时间'}），是否恢复草稿内容？\n\n"
+                    "选择「是」恢复草稿；选择「否」丢弃草稿并使用笔记文件。", parent=self.host))
+            except Exception:  # noqa: BLE001
+                restore = False
+            if restore:
+                self._set_editor_text(str(draft.get("content") or ""))
+                self.dirty = True
+                self._update_header()
+                show_toast(self.host, "已恢复未保存草稿", 2600)
+            else:
+                try:
+                    notes.discard_draft(self.current_path)
+                except Exception:  # noqa: BLE001
+                    pass
         self.recent = [self.current_path] + [p for p in self.recent if p != self.current_path]
         self._rebuild_tree(select_path=self.current_path)
         return True
@@ -1737,6 +1796,7 @@ class NotesWindow:
                 show_toast(self.host, "请先新建或打开一篇笔记", 2600)
             return False
         self._cancel_auto_save()
+        self._cancel_draft_save()
         content = self._serialize_rich()
         try:
             notes.save_note(self.current_path, content)
@@ -1744,6 +1804,8 @@ class NotesWindow:
             show_toast(self.host, f"保存笔记失败：{exc}", 3600)
             if auto and self.dirty:
                 self._auto_job = self.root.after(6000, self._auto_save_tick)
+            if self.dirty:
+                self._schedule_draft_save()
             return False
         self.dirty = False
         self._auto_saved_at = time.strftime("%H:%M:%S") if auto else ""
@@ -2893,6 +2955,7 @@ class NotesWindow:
             return
         self.closed = True
         self._cancel_auto_save()
+        self._cancel_draft_save()
         for attr in ("_search_job", "_link_job"):
             job = getattr(self, attr, None)
             if job is not None:

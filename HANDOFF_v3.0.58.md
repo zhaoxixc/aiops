@@ -95,3 +95,46 @@
 - 「导出报告」弹窗顶部说明文字超出单行宽度被截断的问题同步修复（缩短为单行可完整显示的文案）。
 - `windows_native/RegressionDialogs.cs` 新增 `RequireDialogButtonBottomGap` 校验辅助：「未保存的修改」「编辑标签」「获取客户端」「导出报告」四个弹窗新增按钮底部留白 / 按钮高度与窗口高度断言（`notes-unsaved.png`、`notes-edit-tags.png` 等预览图已重新生成）；原生 dialogs 回归通过。
 - 已重建 `dist\原生管理端\Windows AI助手-管理端.exe` 与 `dist\Windows AI助手-Setup-3.0.58.exe`，并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`；版本号保持原生 v3.0.58 / 桌面版 v1.48。
+
+---
+
+## 优化推进（第 1、3、4、5、7 项，v3.0.58 未升版本）
+
+版本号保持原生 v3.0.58 / 桌面版 v1.48（未升版本、未改动历史安装包与 `dist\data\`），在既有基础上继续推进第 1、3、4、5、7 项优化（第 2、6、8 项不做）：
+
+### 1. 远程传输 Windows CNG AES-256-GCM（v4 协议）
+
+- `app/remote_crypto.py`：新增 AES-256-GCM（Windows CNG / BCrypt 优先，纯 Python 兜底，`ITEXE_AES_GCM_PURE=1` 强制纯 Python）；HKDF-SHA256 salt `itexe-remote-v4`，请求 AAD `itexe-remote-v4\n{id}\n{ts}\n{nonce}\n{client_id}`、响应 AAD `itexe-remote-v4-resp\n{id}`；v4 请求信封 `{"v":4,"id","ts","nonce","client_id","iv"(24 hex),"box","tag"(32 hex)}`，响应 `{"v":4,"id","iv","box","tag"}`。
+- `open_request` / `open_response` 按 `v` 分派并返回 `"version"`，保留 v3（HMAC-SHA256-CTR）与 v2 兼容；`app/remote.py` 客户端按 v4 → v3 → v2 协商并缓存 `_PEER_VERSIONS`；`allow_legacy_v2()` 读环境变量 `ITEXE_REMOTE_REQUIRE_V3` 或 `config.json → remote.allow_legacy_v2`；回退记录 `transport_fallback` 审计；`remote_agent/pc_remote_agent.ps1` 同步支持 v4（优先 BCrypt AES-GCM，纯 PowerShell 兜底）。
+- `app/devices.py` / 三端设备卡片与审计弹窗：显示传输加密状态（`v4` / `v3` / `v2`）、搜索支持加密状态、审计弹窗提供「允许回退 v2」开关与「导出锚点」。
+
+### 3. 数据备份 / 还原三端界面与自动备份
+
+- 原生 `windows_native/Dialogs.cs`：数据维护弹窗底部新增「数据备份…」按钮（`DialogFooter(openDir, auditBtn, backupsBtn)`），`OpenDataBackups` 弹窗提供备份列表、立即备份、校验还原确认、刷新、自动备份开关与间隔保存（`api/maintenance/policy`）；维护统计卡片显示数据备份份数 / 占用。
+- Tk `app/desktop/controller.py`：维护弹窗底部左侧新增「数据备份…」（`_maint_footer_left = [b_data, b_audit, b_backups_dlg]`），新增 `open_data_backups_dialog()` 完整弹窗；保留策略保存只回写六项输入框，不清空新增的自动备份 / 审计锚点策略字段。
+- Web `web/index.html` / `web/app.js` / `web/styles.css`：维护弹窗新增数据备份入口与 `dataBackupModal` 弹窗（列表 / 立即备份 / 还原 / 自动备份开关 / 间隔 / 刷新）。
+- `app/maintenance.py`：`POLICY_DEFAULTS` 新增 `data_backup_enabled` / `data_backup_interval_hours` / `audit_anchor_interval_hours`，`data_backup_stats()` 与 `/api/maintenance` 的 `data_backups`；后台按策略自动定期执行数据备份与审计锚点导出。
+
+### 4. 审计 HMAC 链与锚点导出
+
+- `app/audit.py`：审计哈希链改为 HMAC-SHA256（`chain_alg = "hmac-sha256-v2"`），密钥 `data/remote_audit_chain_key.dat` 由 DPAPI 保护；兼容旧 SHA-256 链记录，密钥不可用计 `unverified`；`verify_chain()` 返回 `unverified` / `hmac_checked` / `key_fp` / `anchors`；锚点导出到 `data/audit_anchors/anchor-YYYYMMDD_HHMMSS_ffffff.json`（head / checked / times / key_fp / hmac，保留 200 份）。
+- `app/data_backup.py`：`remote_audit_chain.json` 纳入备份与还原校验；`server.py` 新增 `GET /api/remote/security`、`POST /api/remote/audit/anchor`。
+
+### 5. SQLite 存储 / 索引
+
+- 新增 `app/storage.py`：管理 `data/itexe.db`（meta / fixes / history / audit_files / audit_events），JSON 镜像文件与审计 JSONL 继续作为权威来源，SQLite 依据文件签名检测外部改动并重建；`_connect()` 每次短连接并在退出时关闭。
+- `app/state.py`：schema v3（`_migrate_v2_to_v3` → `storage.migrate_to_sqlite()`），`fixes` / 按主机历史读取与保存走 `storage`；数据还原后调用 `storage.rebuild_from_files()`；`app/audit.py` 审计查询走 `storage.audit_load_events` 增量索引。
+
+### 7. 笔记草稿 / 全局搜索 / 托盘通知 / 缩放与多显示器视觉回归
+
+- 草稿：`app/notes.py` 新增 `get_draft` / `save_draft` / `discard_draft`，草稿存 `data/notes/.meta/drafts/<sha1(path)[:24]>.json`，`save_note` / 重命名 / 删除同步清理或迁移；`server.py` 新增 `GET/POST /api/notes/draft` 与 `POST /api/notes/draft/discard`；Tk `notes_window.py` 与原生 `NotesDialog.cs` 定时保存草稿、打开时提示恢复 / 丢弃；Web 笔记编辑同步草稿保存与恢复确认。
+- 全局搜索：新增 `app/search.py` 与 `GET /api/search?q=&limit=`（笔记 / 设备 / 操作记录 / 常用工具分组，多词 AND）；原生新增 `windows_native/PaletteDialog.cs`（Ctrl+K 命令面板，支持键盘上下选择与回车跳转），Tk `controller.py` 绑定 `<Control-k>` 打开面板，Web `web/app.js` 新增 `commandPaletteModal`。
+- 托盘通知：原生 `windows_native/Operations.cs` `NotifyFixTransitions` / `NotifyTray`（`tray.ShowBalloonTip`），`Program.cs` 的 `poll.Tick` 在窗口隐藏 / 最小化时仍轮询方案状态；Tk `refresh_fixes` 新增托盘通知；`RefreshFixes(force)` 在强制刷新遇到在途轮询时等待其结束再拉取，避免被静默丢弃。
+- 缩放 / 多显示器：`windows_native/ThemedDialogs.cs` 新增 `FitDialogBounds(Rectangle workingArea, int width, int height, int minHeight)`，`SurfaceDialog` 改为 `StartPosition.Manual` 并按 `Screen.FromControl(this).WorkingArea` 居中夹紧；`RegressionDialogs.cs` 新增 `VisualScaleProbe`（主屏 / 左侧副屏 / 小屏 × 100% / 125% / 150%，真实维护弹窗 `Scale(1.25/1.5)` 后控件越界 / 按钮重叠断言并输出 `visual-scale/maintenance-125.png` / `maintenance-150.png`）；缩放截图在数据状态与 `maintenance.png` 一致时捕获，避免动态统计文字漂移。
+- 视觉回归：新增 `tools/visual_regression.py`（`compare` / `update`，Pillow 比对、差异图输出）与 `tests/visual_baselines/`（`maintenance.png` / `audit.png` / `settings.png` / `visual-scale/maintenance-125.png` / `visual-scale/maintenance-150.png`）。
+
+### 回归与产物
+
+- 新增 `tests/v3058_optimize_test.py` 全部通过（62 项检查）；`security_test.py`、`data_reliability_test.py`、`performance_test.py`、`round2_test.py`、`remote_test.py`、`design_system_test.py`、`tools_test.py`、`features5_test.py`、`ssh_terminal_test.py`、`desktop_test.py`、`v3038_test.py` ~ `v3058_test.py`、`v3051_test.py`、`v3058_test.py` 全部通过。
+- 原生回归：`tests/native_regression.py dialogs`（含 `PASS 视觉回归探针（v3.0.58）`）与 `functional` 全部通过；`tools/visual_regression.py compare` 5 张基线截图全部一致。
+- 已重新构建 Tk 单文件 exe（管理端 16,597,078 字节 / 客户端 15,002,250 字节）、原生管理端、WebView2 管理端与快速启动版，重新生成 `dist\Windows AI助手-Setup-3.0.58.exe`（28,944,274 字节）、`dist\Windows AI助手-v1.48-免安装版.zip`（31,292,126 字节）、`dist\Windows AI助手-v1.48-快速启动版.zip`（47,035,441 字节），并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`（6 个产物）；版本号保持原生 v3.0.58 / 桌面版 v1.48。
