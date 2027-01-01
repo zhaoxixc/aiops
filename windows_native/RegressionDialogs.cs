@@ -1225,7 +1225,10 @@ namespace WindowsAIAssistant.Native
                 Control cardsHostPanel = cardsFlow == null ? null : cardsFlow.Parent;
                 Require(emptyCard != null && emptyCard.Visible && toolsController.EmptyVisibleForTest, "常用工具空状态卡片未显示");
                 Rectangle emptyArea = cardsHostPanel == null ? Rectangle.Empty : cardsHostPanel.DisplayRectangle;
-                Require(cardsHostPanel != null && emptyArea.Width > 500 && emptyCard.Width >= emptyArea.Width - 4 && emptyCard.Height >= emptyArea.Height - 4,
+                // v3.0.58：1024×768 小屏 Runner 上主窗口可用宽度较小，铺满断言只要求展示区具备基本尺寸，不硬编码展示区宽度
+                Require(cardsHostPanel != null && emptyArea.Width > 200 && emptyArea.Height > 200
+                    && emptyCard.Width >= emptyArea.Width - 4 && emptyCard.Width <= emptyArea.Width + 4
+                    && emptyCard.Height >= emptyArea.Height - 4 && emptyCard.Height <= emptyArea.Height + 4,
                     "常用工具空状态卡片未铺满展示区域: card=" + (emptyCard == null ? "null" : emptyCard.Width + "x" + emptyCard.Height) + " area=" + emptyArea.Width + "x" + emptyArea.Height);
                 Require(toolsController.KindIsRoundedDropDownForTest && !Descendants(toolsPanel).OfType<ComboBox>().Any(), "常用工具类型下拉未使用圆角自绘控件（RoundedDropDown）");
 
