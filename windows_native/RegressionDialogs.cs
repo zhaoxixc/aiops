@@ -2386,9 +2386,17 @@ namespace WindowsAIAssistant.Native
                 string shot = Path.Combine(outDir, "maintenance-" + scalePct + ".png");
                 Task close = ClosePopup("运行数据维护", "关闭", null, delegate(Form f)
                 {
+                    int targetW = (int)Math.Round(f.ClientSize.Width * scalePct / 100.0);
+                    int targetH = (int)Math.Round(f.ClientSize.Height * scalePct / 100.0);
+                    DialogForm df = f as DialogForm;
+                    if (df != null) df.AllowOversize = true;
                     f.SuspendLayout();
                     f.Scale(new SizeF(scalePct / 100f, scalePct / 100f));
                     f.ResumeLayout(true);
+                    // 小屏 Runner 上 Windows 会把放大窗口限制在屏幕跟踪尺寸内；按缩放目标补回客户区大小，
+                    // 使 150% / 175% 缩放后的控件验证的是真实布局而不是被系统裁小的窗口。
+                    if (df != null && (f.ClientSize.Width < targetW || f.ClientSize.Height < targetH))
+                        df.ExpandToClientSize(Math.Max(targetW, f.ClientSize.Width), Math.Max(targetH, f.ClientSize.Height));
                     // 缩放后让 InputShell 等自绘容器的 Layout 回调重新按缩放后的壳宽收敛内部控件，避免只缩放子控件导致横向溢出
                     f.PerformLayout();
                     foreach (Control lc in Descendants(f)) lc.PerformLayout();
@@ -2439,9 +2447,15 @@ namespace WindowsAIAssistant.Native
                         {
                             if (scalePct != 100)
                             {
+                                int targetW = (int)Math.Round(f.ClientSize.Width * scalePct / 100.0);
+                                int targetH = (int)Math.Round(f.ClientSize.Height * scalePct / 100.0);
+                                DialogForm df = f as DialogForm;
+                                if (df != null) df.AllowOversize = true;
                                 f.SuspendLayout();
                                 f.Scale(new SizeF(scalePct / 100f, scalePct / 100f));
                                 f.ResumeLayout(true);
+                                if (df != null && (f.ClientSize.Width < targetW || f.ClientSize.Height < targetH))
+                                    df.ExpandToClientSize(Math.Max(targetW, f.ClientSize.Width), Math.Max(targetH, f.ClientSize.Height));
                                 f.PerformLayout();
                                 foreach (Control lc in Descendants(f)) lc.PerformLayout();
                                 Application.DoEvents();

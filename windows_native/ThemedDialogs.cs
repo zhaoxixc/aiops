@@ -1,10 +1,47 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace WindowsAIAssistant.Native
 {
+    // v3.0.58：视觉回归探针在 1024x768 等小屏 Runner 上需要把维护弹窗真实放大到 150% / 175% 检查布局；
+    // 默认 Windows 最大跟踪尺寸会按屏幕限制窗口大小，AllowOversize 时放开 WM_GETMINMAXINFO 上限。
+    internal sealed class DialogForm : Form
+    {
+        internal bool AllowOversize;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint { public int X; public int Y; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MinMaxInfo { public NativePoint Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+        protected override void WndProc(ref Message m)
+        {
+            if (AllowOversize && m.Msg == 0x0024 && m.LParam != IntPtr.Zero)
+            {
+                MinMaxInfo info = (MinMaxInfo)Marshal.PtrToStructure(m.LParam, typeof(MinMaxInfo));
+                info.MaxTrackSize.X = 8000;
+                info.MaxTrackSize.Y = 8000;
+                Marshal.StructureToPtr(info, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        internal void ExpandToClientSize(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return;
+            int chromeW = Math.Max(0, Width - ClientSize.Width);
+            int chromeH = Math.Max(0, Height - ClientSize.Height);
+            SetWindowPos(Handle, IntPtr.Zero, Left, Top, width + chromeW, height + chromeH, 0x0004u | 0x0010u);
+            Application.DoEvents();
+        }
+    }
+
     internal sealed partial class MainWindow
     {
         private static Icon dialogIcon;
@@ -216,7 +253,7 @@ namespace WindowsAIAssistant.Native
             Rectangle bounds = FitDialogBounds(area, width, height, minHeight);
             int w = bounds.Width;
             int h = bounds.Height;
-            var dialog = new Form
+            var dialog = new DialogForm
             {
                 Text = title, StartPosition = FormStartPosition.Manual, Font = Theme.Normal,
                 ForeColor = Theme.Ink, BackColor = Theme.Background, FormBorderStyle = resizable ? FormBorderStyle.Sizable : FormBorderStyle.FixedDialog,
