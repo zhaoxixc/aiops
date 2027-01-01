@@ -22,7 +22,7 @@ namespace WindowsAIAssistant.Native
         private struct TestMinMaxPoint { public int X; public int Y; }
         [StructLayout(LayoutKind.Sequential)]
         private struct TestMinMaxInfo { public TestMinMaxPoint Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
-        [DllImport("user32.dll", SetLastError = true)]
+        [DllImport("user32.dll", EntryPoint = "SetWindowPos", SetLastError = true)]
         private static extern bool TestSetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
         private bool TestWndProcHook(ref Message m)
@@ -38,7 +38,6 @@ namespace WindowsAIAssistant.Native
 
         private void PrepareStandardTestWindow()
         {
-            if (ClientSize.Width >= 1300 && ClientSize.Height >= 760) return;
             testAllowOversizeWindow = true;
             TestSetWindowPos(Handle, IntPtr.Zero, 0, 0, 1400, 860, 0x0004u | 0x0010u);
             Application.DoEvents();
