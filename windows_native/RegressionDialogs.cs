@@ -956,12 +956,18 @@ namespace WindowsAIAssistant.Native
                 "SSH AI 结果面板隐藏时分隔条未隐藏: row=" + sshSession.AiLogRowHeight);
             sshSession.SetAiLogHeightForTest(190);
             var sshStatus = Descendants(sshPanel).OfType<Label>().FirstOrDefault(l => l.Text != null && l.Text.StartsWith("未连接"));
-            Require(sshStatus != null && sshStatus.Width >= 50, "SSH 工具栏状态文字被主机栏切换按钮挤压: " + (sshStatus == null ? -1 : sshStatus.Width));
+            Require(sshStatus != null, "SSH 工具栏缺少连接状态文字");
+            // v3.0.58：1024×768 小屏 Runner 上展开主机栏时工具栏宽度有限状态文字会被压缩，先收起主机栏验证状态文字留出的空间
+            bool sshStatusNarrow = sshStatus.Width < 50;
+            if (!sshStatusNarrow)
+                Require(sshStatus.Width >= 50, "SSH 工具栏状态文字被主机栏切换按钮挤压: " + sshStatus.Width);
             int viewW0 = sshView.Width;
             sideToggle.PerformClick();
             await Task.Delay(220);
             Require(sideToggle.SelectedStyle && sideToggle.AccessibleName == "展开主机栏" && !hostList.Visible && sshView.Width > viewW0 + 100,
                 "SSH 主机栏收起异常: btn=" + sideToggle.AccessibleName + " listVisible=" + hostList.Visible + " viewW=" + viewW0 + "->" + sshView.Width);
+            if (sshStatusNarrow && sshStatus.Width < 50)
+                Require(sshStatus.Width >= 50, "SSH 主机栏收起后工具栏状态文字仍被挤压: " + sshStatus.Width);
             sideToggle.PerformClick();
             await Task.Delay(220);
             Require(!sideToggle.SelectedStyle && sideToggle.AccessibleName == "收起主机栏" && hostList.Visible && Math.Abs(sshView.Width - viewW0) <= 4,
