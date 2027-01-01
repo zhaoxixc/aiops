@@ -1,6 +1,7 @@
 """通用小工具：路径、JSON 存取、时间与 ID。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -107,11 +108,28 @@ _recovery_notes_sig = None
 _recovery_notes_lock = threading.RLock()
 
 
-def file_signature(path: Path) -> tuple | None:
-    """文件签名（mtime_ns, ctime_ns, size），用于内存缓存失效检测。"""
+def _content_sample_digest(path: Path, size: int) -> bytes:
+    """文件内容采样摘要：规避 Windows 时间戳同刻度内同尺寸快速改写导致缓存误命中。"""
     try:
-        st = Path(path).stat()
-        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        with open(path, "rb") as handle:
+            if size <= 4096:
+                return hashlib.sha256(handle.read()).digest()[:16]
+            chunks = []
+            for offset in (0, max(0, size // 2 - 256), max(0, size - 512)):
+                handle.seek(offset)
+                chunks.append(handle.read(512))
+            return hashlib.sha256(b"".join(chunks)).digest()[:16]
+    except OSError:
+        return b""
+
+
+def file_signature(path: Path) -> tuple | None:
+    """文件签名（mtime_ns, ctime_ns, size, inode, 内容采样摘要），用于内存缓存失效检测。"""
+    try:
+        file_path = Path(path)
+        st = file_path.stat()
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size,
+                int(getattr(st, "st_ino", 0) or 0), _content_sample_digest(file_path, st.st_size))
     except OSError:
         return None
 

@@ -398,6 +398,15 @@ def test_schema_migration():
 
 def test_audit_chain():
     print("== 4. 审计日志哈希链与完整性校验 ==")
+    probe = DATA_DIR / "file-signature-probe.txt"
+    probe.write_text("A" * 256, encoding="utf-8")
+    sig_a = util.file_signature(probe)
+    probe.write_text("B" * 256, encoding="utf-8")
+    sig_b = util.file_signature(probe)
+    check("file_signature 含内容采样摘要，同尺寸快速改写也能区分",
+          sig_a is not None and sig_b is not None and len(sig_a) == 5 and sig_a[4] != sig_b[4],
+          "%r / %r" % (sig_a, sig_b))
+    probe.unlink()
     audit.clear_events()
     recs = [audit.log_event("remote_call", device_id="dev-chain", method="ping", ok=True, seq=i) for i in range(5)]
     links_ok = recs[0].get("chain_prev") == "" and all(

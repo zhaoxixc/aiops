@@ -88,9 +88,15 @@ def main():
         root = controller.tk.Tk()
         root.withdraw()
         root.attributes("-alpha", 0.0)
+        # GitHub Windows Runner 桌面分辨率可能较小（如 1024x768），Tk 默认 maxsize 会限制在屏幕尺寸；
+        # 放宽上限并按布局阈值动态选择宽屏/窄屏宽度，避免环境差异导致非紧凑分支被压缩。
+        root.maxsize(max(4096, root.winfo_screenwidth()), max(3000, root.winfo_screenheight()))
         with patch.object(controller.ControllerApp, "_init_tray"), patch.object(controller.ControllerApp, "_init_load"), patch.object(controller.ControllerApp, "_schedule_polls"):
             app = controller.ControllerApp(root)
-            root.geometry("1280x720")
+            threshold = app._left_width + app._right_width + round(560 * app._layout_scale)
+            wide_width = threshold + 80
+            narrow_width = max(480, threshold - 80)
+            root.geometry("%dx720" % wide_width)
             root.update()
             width = app.main_frame.winfo_width()
             app.toggle_right_panel()
@@ -101,7 +107,7 @@ def main():
             root.update()
             assert app.main_frame.winfo_width() - width == app._left_width
             app.toggle_left_panel()
-            root.geometry("960x640")
+            root.geometry("%dx640" % narrow_width)
             root.update()
             assert not app.right_visible and app.left_visible
             app.toggle_right_panel()
