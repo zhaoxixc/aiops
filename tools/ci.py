@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -233,6 +234,41 @@ def run_tests(names: list[str], layer: str, strict: bool) -> int:
     return 1 if failed else 0
 
 
+def _ensure_native_client() -> bool:
+    """为原生 functional 回归准备客户端 exe：优先复用已构建产物，缺失时用 PyInstaller 构建。"""
+    native_dir = ROOT / "dist" / "原生管理端"
+    target = native_dir / "Windows AI助手-客户端.exe"
+    if target.exists():
+        return True
+    source = ROOT / "dist" / "Windows AI助手-客户端.exe"
+    if source.exists():
+        native_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        return True
+    try:
+        import PyInstaller  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return False
+    ok = _run_step(
+        "build client exe (PyInstaller)",
+        [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
+         "--name", "Windows AI助手-客户端", "--icon", str(ROOT / "build" / "app.ico"),
+         "--version-file", str(ROOT / "build" / "version_agent.txt"),
+         "--add-data", str(ROOT / "build" / "app.ico") + ";build",
+         "--add-data", str(ROOT / "app" / "design_tokens.json") + ";app",
+         "--add-data", str(ROOT / "version.json") + ";.",
+         "--workpath", str(ROOT / "build" / "pyinstaller-client-work"),
+         "--specpath", str(ROOT / "build" / "pyinstaller-client-spec"),
+         "--distpath", str(ROOT / "dist"), str(ROOT / "desktop_agent.py")],
+        300,
+    )
+    if ok and source.exists():
+        native_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        return True
+    return False
+
+
 def run_native() -> int:
     print("== CI native 层：测试宿主构建 + 原生回归 ==")
     csc = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -250,10 +286,15 @@ def run_native() -> int:
     failed = 0
     exe = ROOT / "dist" / "原生管理端" / "管理端回归测试.exe"
     try:
-        for mode in ("dialogs", "functional"):
-            if not _run_step(f"native_regression.py {mode}",
-                             [sys.executable, "-X", "utf8", str(ROOT / "tests" / "native_regression.py"), mode], 600):
+        if not _run_step("native_regression.py dialogs",
+                         [sys.executable, "-X", "utf8", str(ROOT / "tests" / "native_regression.py"), "dialogs"], 600):
+            failed += 1
+        if _ensure_native_client():
+            if not _run_step("native_regression.py functional",
+                             [sys.executable, "-X", "utf8", str(ROOT / "tests" / "native_regression.py"), "functional"], 600):
                 failed += 1
+        else:
+            print("  [SKIP] native_regression.py functional：缺少客户端 exe 且未安装 PyInstaller")
     finally:
         try:
             if exe.exists():

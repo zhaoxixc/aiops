@@ -5,6 +5,8 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 from build_webview2 import ROOT, BUILD, DIST, CSC, ISCC, CLIENT, CONTROLLER, build_backend
 import release_meta
@@ -204,6 +206,38 @@ def write_version_sources():
     return BUILD / "NativeVersion.g.cs"
 
 
+def prepare_test_backend():
+    """干净检出（无 build/python-runtime 与 dist 后端）时，为 host-only 原生回归准备可运行后端。"""
+    backend = OUTPUT / "backend"
+    if (backend / "pythonw.exe").exists() and (backend / "server.py").exists():
+        return
+    runtime = BUILD / "python-runtime/python-embed.zip"
+    if runtime.exists():
+        build_backend(OUTPUT)
+        return
+    pyroot = Path(sys.executable).resolve().parent
+    backend.mkdir(parents=True, exist_ok=True)
+    names = ["pythonw.exe", "python.exe", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+    for pattern in ("python3*.dll", "vcruntime140*.dll"):
+        for candidate in sorted(pyroot.glob(pattern)):
+            if candidate.is_file() and candidate.name not in names:
+                names.append(candidate.name)
+    for name in names:
+        source = pyroot / name
+        if source.is_file():
+            shutil.copy2(source, backend / name)
+    if not (backend / "pythonw.exe").exists() and (backend / "python.exe").exists():
+        shutil.copy2(backend / "python.exe", backend / "pythonw.exe")
+    dll = next((p for p in backend.glob("python3*.dll") if p.stem != "python3"), None)
+    if dll is None:
+        raise RuntimeError("未找到当前 Python 解释器 DLL，无法为原生回归准备后端")
+    lines = [str(pyroot / "Lib")]
+    if (pyroot / "DLLs").is_dir():
+        lines.append(str(pyroot / "DLLs"))
+    lines.append(str(backend.resolve()))
+    (backend / (dll.stem + "._pth")).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def sync_backend_sources():
     """把最新 Python 后端/脚本同步到已有 dist 后端目录（host-only 开发测试也自动保持一致）。"""
     backend = OUTPUT / "backend"
@@ -238,6 +272,8 @@ def main():
     parser.add_argument("--test-host", action="store_true")
     parser.add_argument("--test-installer", action="store_true")
     args = parser.parse_args()
+    if args.host_only:
+        prepare_test_backend()
     sync_backend_sources()
     build_host(args.test_host)
     if args.host_only:

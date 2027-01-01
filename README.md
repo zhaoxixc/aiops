@@ -264,7 +264,7 @@ python tests\native_regression.py functional
 
 `tests\v3038_test.py` ～ `tests\v3058_test.py` 为各版本特性回归（编码规范、C# 5 语法、禁用词、三端静态锚点与行为探针）；`tests\native_benchmark.py` 与 `tests\native_restore_frames.py` 用于原生性能与窗口恢复画面测试。
 
-**v3.0.58 增补测试与 CI 分层**：`tests\security_test.py`（v3 加密固定向量 / 篡改与重放拒绝 / 旧 v2 回退 / HTTP 安全响应头与 token 校验 / 敏感信息脱敏）、`tests\data_reliability_test.py`（发布元数据与 SHA256 清单 / 数据备份还原 / schema v2 迁移 / 审计哈希链 / 新接口）、`tests\performance_test.py`（操作记录 revision 条件查询与分页 / 历史投影缓存 / 审计大日志与哈希链基准）。统一入口 `python tools\ci.py --layer static|unit|backend|gui|versions|native|webview2|all`（`--list` 查看各层，`--strict` 在缺少 dist 产物时改为失败），GitHub Actions 工作流见 `.github\workflows\ci.yml`（native job 自动安装 `pillow` 与 `playwright`，并适配 1024×768 小分辨率 Runner）；发布元数据单一数据源 `release_meta.json` 由 `python tools\release_meta.py --check|--write` 同步校验 README / CHANGELOG / 构建指南 / 使用说明，`python tools\release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`（支持 `ITEXE_SIGN_CMD` 可选签名）。
+**v3.0.58 增补测试与 CI 分层**：`tests\security_test.py`（v3 加密固定向量 / 篡改与重放拒绝 / 旧 v2 回退 / HTTP 安全响应头与 token 校验 / 敏感信息脱敏）、`tests\data_reliability_test.py`（发布元数据与 SHA256 清单 / 数据备份还原 / schema v2 迁移 / 审计哈希链 / 新接口）、`tests\performance_test.py`（操作记录 revision 条件查询与分页 / 历史投影缓存 / 审计大日志与哈希链基准）。统一入口 `python tools\ci.py --layer static|unit|backend|gui|versions|native|webview2|all`（`--list` 查看各层，`--strict` 在缺少 dist 产物时改为失败），GitHub Actions 工作流见 `.github\workflows\ci.yml`（native job 自动安装 `pillow` / `playwright` / `pyinstaller`，干净检出自动生成测试后端并构建客户端，适配 1024×768 小分辨率 Runner）；发布元数据单一数据源 `release_meta.json` 由 `python tools\release_meta.py --check|--write` 同步校验 README / CHANGELOG / 构建指南 / 使用说明，`python tools\release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`（支持 `ITEXE_SIGN_CMD` 可选签名）。
 
 ---
 
