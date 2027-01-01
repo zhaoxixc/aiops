@@ -56,6 +56,18 @@ def free_port():
     return p
 
 
+def same_path(a, b):
+    """比较两个路径是否指向同一文件（兼容 Runner 下 8.3 短路径与长路径差异）。"""
+    if not a or not b:
+        return False
+    try:
+        if os.path.samefile(str(a), str(b)):
+            return True
+    except OSError:
+        pass
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
 def make_png(w, h, rgba):
     """纯标准库生成 RGBA PNG（测试 read_image / 附件图片使用）。"""
     import struct
@@ -333,14 +345,10 @@ def main():
         res_img, summ_img = tools.execute_tool("read_image", {"path": str(img_path)})
         img_res_list = res_img.get("images") or []
         img_res_path = str(img_res_list[0].get("path") or "") if img_res_list else ""
-        try:
-            same_img_path = bool(img_res_path) and os.path.samefile(img_res_path, img_path)
-        except OSError:
-            same_img_path = os.path.normcase(os.path.abspath(img_res_path)) == os.path.normcase(os.path.abspath(str(img_path)))
         check("工具分发：read_image 返回图片（data_url + 本地路径）与「读取图片」摘要",
               res_img.get("ok") is True and len(img_res_list) == 1
               and img_res_list[0].get("data_url", "").startswith("data:image/png;base64,")
-              and same_img_path and img_res_list[0].get("source") == "file"
+              and same_path(img_res_path, img_path) and img_res_list[0].get("source") == "file"
               and "读取图片" in summ_img, f"{summ_img} path={img_res_path!r} expected={str(img_path)!r}")
         llm_view = tools.result_for_llm(res_img)
         check("result_for_llm：工具结果文本不包含图片 Base64，仅标记 attached_images 数量",
@@ -1304,18 +1312,21 @@ $g.FillRectangle($brush, 0, 26, 64, 10); $brush.Dispose(); $g.Dispose()
             img_msg = next((m for m in req2_msgs if m.get("role") == "user" and isinstance(m.get("content"), list)), None)
             img_parts = [p for p in (img_msg or {}).get("content", []) if isinstance(p, dict) and p.get("type") == "image_url"]
             tool_msgs = [m for m in req2_msgs if m.get("role") == "tool"]
+            ev_img_path = str(img_events[0].get("path") or "") if img_events else ""
             check("Agent 读图流程：图片事件推送给界面，下一步模型请求附带 user 图片消息（image_url），工具文本不含 Base64",
                   fin == "图片内容已查看" and len(reqs) == 2 and len(img_events) == 1
                   and str(img_events[0].get("data") or "").startswith("data:image/png;base64,")
-                  and img_events[0].get("path") == str(agent_img) and img_events[0].get("source") == "file"
+                  and same_path(ev_img_path, agent_img) and img_events[0].get("source") == "file"
                   and img_msg is not None and len(img_parts) == 1
                   and str(img_parts[0]["image_url"]["url"]).startswith("data:image/png;base64,")
                   and bool(tool_msgs) and "data:image" not in (tool_msgs[-1].get("content") or "")
                   and "attached_images" in (tool_msgs[-1].get("content") or ""),
-                  f"fin={fin} reqs={len(reqs)} img_ev={len(img_events)} parts={len(img_parts)}")
+                  f"fin={fin} reqs={len(reqs)} img_ev={len(img_events)} parts={len(img_parts)} "
+                  f"path={ev_img_path!r} expected={str(agent_img)!r}")
             rep_imgs = [e.get("images") for e in state.get_report_entries() if e.get("kind") == "assistant" and e.get("images")]
             check("报告助手条目记录本轮查看/截取的图片路径",
-                  bool(rep_imgs) and str(agent_img) in rep_imgs[-1], str(rep_imgs)[:200])
+                  bool(rep_imgs) and any(same_path(item, agent_img) for item in rep_imgs[-1]),
+                  str(rep_imgs)[:200] + f" expected={str(agent_img)!r}")
 
             # ---- Agent 文档附件：文档提取文本随用户消息发给模型；图片+文档组合消息同时带 image_url
             docx_file = make_test_docx(DATA / "测试报告.docx", text="系统蓝屏排查记录", code="0x0000000A")
