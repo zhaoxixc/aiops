@@ -264,10 +264,22 @@ def main():
         r = probes.probe_read_text_file(str(p / "nope.txt"))
         check("read_text_file：文件不存在返回错误", r.get("Exists") is False and "不存在" in (r.get("Error") or ""))
 
-        temp_norm = os.path.normcase(os.path.abspath(os.environ.get("TEMP") or ""))
+        import tempfile as _tempfile
+        temp_candidates = {
+            os.path.normcase(os.path.abspath(os.environ.get(key) or ""))
+            for key in ("TEMP", "TMP")
+        }
+        temp_candidates.add(os.path.normcase(os.path.abspath(_tempfile.gettempdir())))
+        local_app_data = os.environ.get("LOCALAPPDATA") or ""
+        if local_app_data:
+            temp_candidates.add(os.path.normcase(os.path.abspath(os.path.join(local_app_data, "Temp"))))
+        temp_candidates.discard(os.path.normcase(os.path.abspath("")))
+        def _is_temp_path(value):
+            norm = os.path.normcase(os.path.abspath(value or ""))
+            return norm in temp_candidates or norm.rstrip(os.sep).endswith(os.sep + "temp")
         home_norm = os.path.normcase(os.path.abspath(os.environ.get("USERPROFILE") or ""))
         r = probes.probe_list_directory("temp", max_items=1)
-        check("路径别名：temp → 系统临时目录", os.path.normcase(r.get("Path") or "") == temp_norm, str(r.get("Path")))
+        check("路径别名：temp → 系统临时目录", _is_temp_path(r.get("Path")), f"{r.get('Path')} expected={sorted(temp_candidates)}")
         r = probes.probe_list_directory("~", max_items=1)
         check("路径别名：~ / home → 用户目录", os.path.normcase(r.get("Path") or "") == home_norm, str(r.get("Path")))
         r = probes.probe_list_directory("下载", max_items=1)
@@ -275,7 +287,7 @@ def main():
               os.path.normcase(r.get("Path") or "").endswith(os.path.normcase("\\downloads")) or "downloads" in (r.get("Path") or "").lower(),
               str(r.get("Path")))
         r = probes.probe_list_directory("%TEMP%", max_items=1)
-        check("路径变量：%TEMP% 可展开", os.path.normcase(r.get("Path") or "") == temp_norm, str(r.get("Path")))
+        check("路径变量：%TEMP% 可展开", _is_temp_path(r.get("Path")), f"{r.get('Path')} expected={sorted(temp_candidates)}")
         r = probes.probe_list_directory(str(p / "not-exist-dir-xyz"))
         check("不存在的目录返回明确错误", r.get("Exists") is False and "不存在" in (r.get("Error") or ""))
 

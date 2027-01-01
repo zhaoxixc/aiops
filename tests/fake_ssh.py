@@ -45,6 +45,11 @@ def _parse(args: list[str]) -> dict:
 
 
 def main() -> int:
+    try:
+        import signal
+        signal.signal(signal.SIGINT, lambda *_args: None)
+    except Exception:  # noqa: BLE001
+        pass
     opts = _parse(sys.argv[1:])
     host = opts["host"] or "127.0.0.1"
     user = opts["user"] or "demo"
@@ -67,7 +72,7 @@ def main() -> int:
         line = sys.stdin.readline()
         if not line:
             return 0
-        cmd = line.rstrip("\r\n")
+        cmd = line.rstrip("\r\n").replace("\x03", "")
         if cmd in ("exit", "quit"):
             print("BYE", flush=True)
             return 0
