@@ -880,6 +880,9 @@ namespace WindowsAIAssistant.Native
         }
         protected override void WndProc(ref Message m)
         {
+#if ITEXE_TEST
+            if (TestWndProcHook(ref m)) return;
+#endif
             if(m.Msg==showMessage){RestoreWindow();return;}
             const int WM_SIZE=0x0005,WM_SYSCOMMAND=0x0112,SC_MINIMIZE=0xf020,SC_RESTORE=0xf120;
             int command=m.Msg==WM_SYSCOMMAND?(int)(m.WParam.ToInt64()&0xfff0):0;

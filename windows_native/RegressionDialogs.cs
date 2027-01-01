@@ -15,6 +15,39 @@ namespace WindowsAIAssistant.Native
 {
     internal sealed partial class MainWindow
     {
+        // v3.0.58 测试辅助：GitHub Windows Runner 屏幕仅 1024×768，主窗口会被系统最大跟踪尺寸夹小，
+        // 导致按桌面布局编写的回归断言误报；测试宿主放开 WM_GETMINMAXINFO 上限并按标准桌面窗口 1400×860 运行回归。
+        private bool testAllowOversizeWindow;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TestMinMaxPoint { public int X; public int Y; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TestMinMaxInfo { public TestMinMaxPoint Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool TestSetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+        private bool TestWndProcHook(ref Message m)
+        {
+            if (!testAllowOversizeWindow || m.Msg != 0x0024 || m.LParam == IntPtr.Zero) return false;
+            TestMinMaxInfo info = (TestMinMaxInfo)Marshal.PtrToStructure(m.LParam, typeof(TestMinMaxInfo));
+            info.MaxTrackSize.X = 4000;
+            info.MaxTrackSize.Y = 3000;
+            Marshal.StructureToPtr(info, m.LParam, false);
+            m.Result = IntPtr.Zero;
+            return true;
+        }
+
+        private void PrepareStandardTestWindow()
+        {
+            if (ClientSize.Width >= 1300 && ClientSize.Height >= 760) return;
+            testAllowOversizeWindow = true;
+            TestSetWindowPos(Handle, IntPtr.Zero, 0, 0, 1400, 860, 0x0004u | 0x0010u);
+            Application.DoEvents();
+            UpdateResponsive();
+            PerformLayout();
+            if (root != null) { root.PerformLayout(); DisableWindowTransitions(); }
+            Application.DoEvents();
+        }
+
         private static IEnumerable<Control> Descendants(Control control)
         {
             foreach (Control child in control.Controls)
@@ -1547,6 +1580,8 @@ namespace WindowsAIAssistant.Native
 
         private async Task DialogTest(Dictionary<string,object> plan, Action<string> log)
         {
+            PrepareStandardTestWindow();
+            await Task.Delay(120);
             string directory = J.Str(plan, "dialog_dir");
             Directory.CreateDirectory(directory);
             Task groupTest = ExerciseGroupWindow(directory, log);
