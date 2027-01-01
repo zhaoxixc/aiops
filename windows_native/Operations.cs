@@ -41,6 +41,59 @@ namespace WindowsAIAssistant.Native
             if (t == "v2") return "未加密 v2";
             return "";
         }
+        private static string JoinDeviceCardInfo(string group, string transport, string code)
+        {
+            string text = group ?? "";
+            if (!String.IsNullOrEmpty(transport)) text += (text.Length > 0 ? "·" : "") + transport;
+            if (!String.IsNullOrEmpty(code)) text += (text.Length > 0 ? "·" : "") + code;
+            return text;
+        }
+        private static bool DeviceCardDetailFits(string text, int maxWidth)
+        {
+            if (String.IsNullOrEmpty(text)) return true;
+            Size size = TextRenderer.MeasureText(text, Theme.Small, new Size(2000, 100),
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            return size.Width <= maxWidth;
+        }
+        // v3.0.58：设备卡片第三行不再显示「分组：」前缀，按 分组名 · 加密状态 · MAC 的顺序紧凑排版；
+        // 分组名较长时先省略「MAC: 」标签，再截断分组名并保留省略号，确保传输加密状态与 MAC 始终完整显示。
+        private static string DeviceCardDetail(Dictionary<string,object> d, int maxWidth)
+        {
+            string group = J.Str(d,"group_name");
+            string transport = DeviceTransportText(d);
+            string code = DeviceCodeHint(d);
+            if (group.Length == 0 && transport.Length == 0 && code.Length == 0) return J.Str(d,"os");
+            string codeCompact = code.StartsWith("MAC: ", StringComparison.Ordinal) ? code.Substring(5) : code;
+            string candidate = JoinDeviceCardInfo(group, transport, code);
+            if (DeviceCardDetailFits(candidate, maxWidth)) return candidate;
+            candidate = JoinDeviceCardInfo(group, transport, codeCompact);
+            if (DeviceCardDetailFits(candidate, maxWidth)) return candidate;
+            if (group.Length > 0)
+            {
+                for (int len = group.Length - 1; len >= 2; len--)
+                {
+                    candidate = JoinDeviceCardInfo(group.Substring(0, len) + "…", transport, codeCompact);
+                    if (DeviceCardDetailFits(candidate, maxWidth)) return candidate;
+                }
+                candidate = JoinDeviceCardInfo("…", transport, codeCompact);
+                if (DeviceCardDetailFits(candidate, maxWidth)) return candidate;
+            }
+            candidate = JoinDeviceCardInfo("", transport, codeCompact);
+            if (DeviceCardDetailFits(candidate, maxWidth)) return candidate;
+            return JoinDeviceCardInfo("", transport, "");
+        }
+        private static string DeviceCardTooltip(Dictionary<string,object> d)
+        {
+            string group = J.Str(d,"group_name");
+            string transport = DeviceTransportText(d);
+            string code = DeviceCodeHint(d);
+            var parts = new List<string>();
+            if (group.Length > 0) parts.Add("分组：" + group);
+            if (code.Length > 0) parts.Add(code);
+            if (transport.Length > 0) parts.Add(transport);
+            if (parts.Count == 0) parts.Add(J.Str(d,"os"));
+            return String.Join(" · ", parts.ToArray());
+        }
         private static string ShortOs(string value){var m=Regex.Match(value??"",@"Windows[-\s]?(\d+)",RegexOptions.IgnoreCase);return m.Success?"Windows "+m.Groups[1].Value:value??"";}
         private static bool MatchDevice(Dictionary<string,object> d, string query)
         {
@@ -72,11 +125,16 @@ namespace WindowsAIAssistant.Native
             foreach(var d in devices)
             {
                 if ((filter!="all" && J.Str(d,"group_id")!=filter) || !MatchDevice(d,query)) continue;
-                string state=DeviceState(d), detail=(J.Str(d,"group_name").Length>0 ? "分组："+J.Str(d,"group_name")+" · " : "")+DeviceCodeHint(d);
-                string transportText = DeviceTransportText(d);
-                if (transportText.Length > 0) detail = (detail.Trim().Length > 0 ? detail + " · " : "") + transportText;
+                string state=DeviceState(d);
+                int maxDetailWidth = deviceList != null && deviceList.ClientSize.Width > 80 ? Math.Max(120, deviceList.ClientSize.Width - 41) : 197;
+                string detail = DeviceCardDetail(d, maxDetailWidth);
                 if(detail.Trim().Length==0) detail=J.Str(d,"os");
-                list.Add(new Card(J.Str(d,"id"),J.Str(d,"name"),J.Str(d,"host")+":"+J.Str(d,"port"),detail,state) { BadgeColor = state=="在线"?Theme.Green:(state=="执行中"?Theme.InfoText:(state=="已断开"?Theme.Amber:Theme.Red)) });
+                var card = new Card(J.Str(d,"id"),J.Str(d,"name"),J.Str(d,"host")+":"+J.Str(d,"port"),detail,state)
+                {
+                    BadgeColor = state=="在线"?Theme.Green:(state=="执行中"?Theme.InfoText:(state=="已断开"?Theme.Amber:Theme.Red)),
+                    Tooltip = DeviceCardTooltip(d)
+                };
+                list.Add(card);
             }
             deviceList.SetCards(list,activeId); deviceCount.Text="诊断设备  ·  "+(query.Trim().Length>0||filter!="all"?"匹配 ":"")+list.Count+" 台";
             if(leftStack!=null){leftStack.SuspendLayout();leftStack.RowStyles[4].Height=Math.Min(220,Math.Max(84,list.Count*77+5));leftStack.RowStyles[5].Height=devices.Count>0?34:0;leftStack.ResumeLayout(true);}

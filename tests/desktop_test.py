@@ -747,7 +747,7 @@ def main():
         check("把远程设备加入分组：设备卡片显示分组名并刷新分组计数",
               ok_assign and pump(lambda: next((d for d in app.devices if d["id"] == dev_id), {}).get("group_id") == g["id"], 6, "assign group")
               and next(d for d in app.devices if d["id"] == dev_id).get("group_name") == "研发部"
-              and find_label(app.device_list, "分组：研发部") is not None,
+              and find_label(app.device_list, "研发部") is not None,
               str(next((d for d in app.devices if d["id"] == dev_id), {})))
         app.device_search_var.set("远程测试机")
         pump(timeout=0.15)
@@ -797,7 +797,7 @@ def main():
         check("重命名分组：新名称同步到设备卡片与分组筛选",
               rg is not None and rg.get("name") == "研发一组"
               and pump(lambda: next((d for d in app.devices if d["id"] == dev_id), {}).get("group_name") == "研发一组", 6, "rename group")
-              and find_label(app.device_list, "分组：研发一组") is not None)
+              and find_label(app.device_list, "研发一组") is not None)
         app.open_group_dialog()
         pump(timeout=0.25)
         gdlg = next((w for w in root.winfo_children()
@@ -814,7 +814,7 @@ def main():
               and any(d["id"] == dev_id for d in app.devices)
               and next(d for d in app.devices if d["id"] == dev_id).get("group_name") == ""
               and find_label(app.device_list, "远程测试机") is not None
-              and find_label(app.device_list, "分组：研发一组") is None)
+              and find_label(app.device_list, "研发一组") is None)
         if g_yw is not None:
             app.delete_group(g_yw["id"])
             pump(timeout=0.4)
@@ -1007,7 +1007,7 @@ def main():
         pump(lambda: next((d for d in app.devices if d["id"] == dev_id), {}).get("group_name") == "超长分组名称测试专用分组名称",
              6, "glong assign")
         pump(timeout=0.2)
-        group_lbl = next((w for w in all_labels(app.device_list) if str(w.cget("text")).startswith("分组：")), None)
+        group_lbl = next((w for w in all_labels(app.device_list) if str(w.cget("text")).startswith("超长分组名称测试")), None)
         state_lbl = next((w for w in all_labels(app.device_list) if str(w.cget("text")) == "在线"), None)
         meta_lbls = [str(w.cget("text")) for w in all_labels(app.device_list)
                      if ("管理员" in str(w.cget("text")) or "标准用户" in str(w.cget("text")))]

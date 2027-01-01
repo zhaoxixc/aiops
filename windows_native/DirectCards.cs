@@ -551,7 +551,7 @@ namespace WindowsAIAssistant.Native
 
     internal sealed class Card
     {
-        internal string Id, Title, Subtitle, Detail, Badge;
+        internal string Id, Title, Subtitle, Detail, Badge, Tooltip;
         private Color badgeColor = Theme.Green;
         private string badgeTone = "success";
         // v3.0.58 修订：BadgeColor 保存语义角色，读取时按当前主题解析 token，主题切换后无需重建列表即可变色
@@ -569,6 +569,8 @@ namespace WindowsAIAssistant.Native
     {
         private readonly DirectCanvas canvas = new DirectCanvas();
         private readonly SlimScrollBar scroll = new SlimScrollBar { Dock = DockStyle.Right, TabStop = false, Width = 12, BackColor = Color.White, AccessibleName = "列表滚动条" };
+        private readonly ToolTip cardTips = new ToolTip { InitialDelay = 350, ReshowDelay = 100, AutoPopDelay = 8000 };
+        private int cardTipIndex = -1;
         private readonly HashSet<string> multi = new HashSet<string>();
         private List<Card> cards = new List<Card>();
         private int selected = -1;
@@ -768,6 +770,27 @@ namespace WindowsAIAssistant.Native
                 TextRenderer.DrawText(g, c.Subtitle ?? "", Theme.Small, new Rectangle(textX, r.Y + 27, lineWidth, 18), Theme.TextMuted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 if (!Compact) TextRenderer.DrawText(g, c.Detail ?? "", Theme.Small, new Rectangle(textX, r.Y + 44, lineWidth, 18), Theme.TextMuted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int index = (e.Y + scroll.Value) / rowHeight;
+            if (index != cardTipIndex)
+            {
+                cardTipIndex = index;
+                Card card = index >= 0 && index < cards.Count ? cards[index] : null;
+                cardTips.SetToolTip(this, card == null ? "" : (card.Tooltip ?? ""));
+            }
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (cardTipIndex != -1) { cardTipIndex = -1; cardTips.SetToolTip(this, ""); }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) cardTips.Dispose();
+            base.Dispose(disposing);
         }
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); scroll.Value = Math.Max(0, Math.Min(ScrollMax(), scroll.Value - Math.Sign(e.Delta) * rowHeight * 2)); }
         protected override void OnMouseDown(MouseEventArgs e)

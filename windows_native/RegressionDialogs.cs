@@ -1850,10 +1850,17 @@ namespace WindowsAIAssistant.Native
             await notesVerify;
             await VerifyQuickTools(directory, log);
             var fake = J.Make("id", "native-demo-device", "name", "演示远程电脑", "host", "127.0.0.1", "port", 28765,
-                "online", true, "group_id", "", "group_name", "远程办公", "code_type", "mac", "code_mac", "AA:BB:CC:DD:EE:FF");
+                "online", true, "group_id", "", "group_name", "无锡", "code_type", "mac", "code_mac", "B0:47:E9:4B:26:61", "transport", "v4");
             devices.Add(fake);
             activeId = "native-demo-device";
             RenderDevices();
+            Card demoCard = deviceList.Items.FirstOrDefault(c => c.Id == "native-demo-device");
+            int demoDetailWidth = demoCard == null ? -1 : TextRenderer.MeasureText(demoCard.Detail, Theme.Small, new Size(2000, 100),
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+            Require(demoCard != null && demoCard.Detail == "无锡·加密 v4·MAC: B0:47:E9:4B:26:61"
+                && demoCard.Detail.IndexOf("分组：") < 0 && demoDetailWidth <= deviceList.ClientSize.Width - 41
+                && demoCard.Tooltip == "分组：无锡 · MAC: B0:47:E9:4B:26:61 · 加密 v4",
+                "设备卡片分组 / 加密信息显示异常: " + (demoCard == null ? "null" : demoCard.Detail + " width=" + demoDetailWidth + " avail=" + (deviceList.ClientSize.Width - 41) + " tooltip=" + demoCard.Tooltip));
             SelectDevice("native-demo-device", false);
             await ExerciseDialog("设备分组", () => OpenAssignGroup(), "取消", Path.Combine(directory, "assign-group.png"), delegate(Form f)
             {

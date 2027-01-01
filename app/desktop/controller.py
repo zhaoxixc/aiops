@@ -1542,7 +1542,7 @@ class ControllerApp:
         tk.Label(row1, text=tag, bg=tag_bg, fg=tag_fg, font=F(8.2, "bold"), padx=7, pady=2).pack(side="right")
         if group_name:
             gname = group_name if len(group_name) <= 12 else group_name[:11] + "…"
-            tk.Label(row1, text=f"分组：{gname}", bg=C["green_bg"], fg=C["green_text"],
+            tk.Label(row1, text=gname, bg=C["green_bg"], fg=C["green_text"],
                      font=F(7.8, "bold"), padx=7, pady=2).pack(side="right", padx=(0, 5))
         transport_text = devices.transport_label(transport)
         if transport_text:

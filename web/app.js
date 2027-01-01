@@ -722,7 +722,7 @@
       const codeHint = deviceCodeHint(d);
       const meta = compactOs(d.os) + ' · ' + (d.elevated ? '管理员' : '标准用户');
       const groupTag = d.group_name
-        ? '<span class="device-group-tag" title="分组：' + esc(d.group_name) + '">分组：' + esc(d.group_name) + '</span>'
+        ? '<span class="device-group-tag" title="分组：' + esc(d.group_name) + '">' + esc(d.group_name) + '</span>'
         : '';
       const transportLabel = deviceTransportLabel(d);
       const transportTag = transportLabel
