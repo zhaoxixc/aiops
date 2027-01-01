@@ -11,10 +11,8 @@ import tempfile
 import time
 from pathlib import Path
 
-import exe_test as native
-from webview2_test import free_port, wait_for
-from webview2_memory_test import memory_sample
-from webview2_foreground_memory import make_image
+import native_helpers as native
+from native_helpers import free_port, wait_for, memory_sample, make_image
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "dist" / "原生管理端"

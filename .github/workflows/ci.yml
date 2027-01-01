@@ -50,25 +50,15 @@ jobs:
         timeout-minutes: 30
 
   gui-versions:
-    name: 桌面端 / 版本回归（需要 dist 发布产物，缺失时跳过）
+    name: 客户端 / 设计规范 / 工具回归
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 安装 GUI / 浏览器回归依赖
+        run: python -m pip install --disable-pip-version-check pillow playwright
       - name: 运行 gui + versions 层
         run: python -X utf8 tools/ci.py --layer gui versions
         timeout-minutes: 60
-
-  webview2:
-    name: WebView2 管理端端到端（需要 dist/WebView2管理端，缺失时跳过）
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: 运行 webview2 层
-        run: python -X utf8 tools/ci.py --layer webview2
-        timeout-minutes: 45

@@ -1,4 +1,4 @@
-"""Test the isolated native installer, WebView2 upgrade and data migration."""
+"""Test the isolated native installer, data migration and upgrades."""
 from __future__ import annotations
 
 import argparse
@@ -12,14 +12,11 @@ import time
 from ctypes import wintypes as wt
 from pathlib import Path
 
-import exe_test as native
-from webview2_install_test import hashes
-from webview2_test import wait_for
-from webview2_memory_test import memory_sample
+import native_helpers as native
+from native_helpers import hashes, wait_for, memory_sample
 
 ROOT=Path(__file__).resolve().parent.parent
 SETUP=ROOT/"dist"/"Windows AI助手-Setup-Native-Test.exe"
-OLD_SETUP=ROOT/"build"/"Windows AI助手-Setup-Test.exe"
 OLD_NATIVE_SETUP=ROOT/"build"/"Windows AI助手-Setup-Native-Test-3.0.2.exe"
 
 
@@ -93,10 +90,12 @@ def run(actual_data=False,upgrade=False,from_native=False):
             subprocess.run([str(executable),"/VERYSILENT","/SUPPRESSMSGBOXES","/SP-","/NORESTART","/NOICONS",f"/DIR={target}",f"/IMPORTDATA={source}",f"/LOG={work/'install.log'}"],check=True,timeout=120)
         try:
             if upgrade:
-                install(OLD_NATIVE_SETUP if from_native else OLD_SETUP)
+                if not OLD_NATIVE_SETUP.is_file():
+                    raise SystemExit("缺少旧版原生测试安装包：" + str(OLD_NATIVE_SETUP))
+                install(OLD_NATIVE_SETUP)
                 assert hashes(target/"data")==original
-                assert (target/"Microsoft.Web.WebView2.Core.dll").exists() != from_native
-                print("PASS previous native v3.0.2 installed to isolated directory" if from_native else "PASS WebView2 v2.0.2 installed to isolated directory")
+                assert not (target/"Microsoft.Web.WebView2.Core.dll").exists()
+                print("PASS previous native build installed to isolated directory", flush=True)
                 (target/"data/config.json").write_text('{"llm":{"api_key":"SYNTHETIC-UPGRADE","model":"upgrade"}}',encoding="utf-8")
             expected=hashes(target/"data") if upgrade else original;install(setup)
             assert hashes(target/"data")==expected;assert hashes(source)==original

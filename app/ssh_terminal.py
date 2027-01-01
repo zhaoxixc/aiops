@@ -1659,7 +1659,7 @@ def _resolve_command(argv: list[str]) -> list[str]:
         interp = sys.executable or "python"
         try:
             p = Path(interp)
-            # 窗口化后端（native / WebView2 的 pythonw.exe）没有标准输出，包装脚本改用同目录 python.exe
+            # 窗口化后端（原生管理端 / Web 服务的 pythonw.exe）没有标准输出，包装脚本改用同目录 python.exe
             if p.name.lower() == "pythonw.exe":
                 candidate = p.with_name("python.exe")
                 if candidate.is_file():

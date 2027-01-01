@@ -1,7 +1,7 @@
 """数据可靠性与发布元数据回归：release_meta 单一数据源 / SHA256 清单 / 数据备份还原 / schema 迁移 / 审计哈希链 / 新接口。
 
 覆盖：
-- release_meta.json 与 version.json 一致，README / CHANGELOG / build_native 钩子 / dist 使用说明同步校验；
+- release_meta.json 与 version.json 一致，README / CHANGELOG / build_native 钩子 / 原生管理端使用说明同步校验；
   release_meta.py --write 幂等；
 - release_manifest.write_manifest 生成 SHA256SUMS.txt + release_manifest.json，可选外部签名命令；
 - data_backup 创建 / 清单 / SHA256 校验 / 路径安全 / 还原（含 pre-restore 安全备份）/ 保留份数轮转；
@@ -76,37 +76,33 @@ def test_release_metadata():
     print("== 1. 发布元数据单一数据源与 SHA256 清单 ==")
     meta = json.loads((ROOT / "release_meta.json").read_text(encoding="utf-8"))
     version = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
-    check("release_meta.json 版本与 version.json 一致，且保留 v3.0.58 / v1.48 增补说明",
-          meta.get("native") == version["native"] == "3.0.58" and meta.get("app") == version["app"] == "1.48"
-          and meta.get("webview2") == "2.0.2"
-          and any("安全与可靠性增补" in str(a.get("title")) for a in meta.get("addenda") or []),
+    check("release_meta.json 版本与 version.json 一致（27.1.1），且保留 v27.1.1 原生单一维护线增补说明",
+          meta.get("native") == version["native"] == "27.1.1" and meta.get("app") == version["app"] == "27.1.1"
+          and "webview2" not in meta
+          and any("原生单一维护线" in str(a.get("title")) for a in meta.get("addenda") or []),
           str(meta.get("addenda", [{}])[0].get("title")))
     latest = meta.get("latest") or {}
-    check("release_meta.json 最新产物名由版本号派生",
-          latest.get("installer") == "Windows AI助手-Setup-3.0.58.exe"
-          and latest.get("webview2_installer") == "Windows AI助手-Setup-2.0.2.exe"
-          and latest.get("desktop_zip") == "Windows AI助手-v1.48-免安装版.zip"
-          and latest.get("fast_zip") == "Windows AI助手-v1.48-快速启动版.zip", str(latest))
+    check("release_meta.json 仅保留原生安装包产物名且由版本号派生",
+          latest == {"installer": "Windows AI助手-Setup-27.1.1.exe"}, str(latest))
     errors = release_meta.check()
-    check("release_meta.check() 校验 README / CHANGELOG / build_native 钩子 / dist 使用说明 / WebView2 版本一致",
+    check("release_meta.check() 校验 README / CHANGELOG / build_native 钩子 / 原生使用说明一致",
           errors == [], str(errors))
     before = {p: p.read_bytes() for p in (ROOT / "README.md", ROOT / "CHANGELOG.md")}
     changed = release_meta.apply()
     after = {p: p.read_bytes() for p in (ROOT / "README.md", ROOT / "CHANGELOG.md")}
     check("release_meta.py --write 幂等：已同步时不再改动文档", changed == [] and before == after, str(changed))
     guide = release_meta.guide_release_notes()
-    check("guide_release_notes() 输出增补说明并包含测试 / 版本保持段落",
-          "安全与可靠性增补（v3.0.58" in guide and "tests/security_test.py" in guide
-          and "版本号保持为原生 v3.0.58" in guide, guide[:200])
+    check("guide_release_notes() 输出增补说明并包含构建入口与版本统一说明",
+          "v27.1.1 原生单一维护线" in guide and "build_release.py" in guide, guide[:200])
     build_src = (ROOT / "tools" / "build_native.py").read_text(encoding="utf-8-sig")
     check("tools/build_native.py 通过 release_meta.guide_release_notes() 追加发布说明（单一数据源）",
           "import release_meta" in build_src
           and "GUIDE_RELEASE_NOTES = GUIDE_RELEASE_NOTES + release_meta.guide_release_notes()" in build_src)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    check("README / CHANGELOG 含 RELEASE_META 区块且保留旧版本历史锚点",
+    check("README / CHANGELOG 含 RELEASE_META 区块且保留历史版本锚点",
           "<!-- RELEASE_META:START -->" in readme and "<!-- RELEASE_META:END -->" in readme
-          and "安全与可靠性增补" in readme and "安全与可靠性增补" in changelog
+          and "原生单一维护线" in readme and "原生单一维护线" in changelog
           and "v3.0.57 原生管理端安装版（历史版本" in changelog
           and "Design Tokens" in changelog)
 
@@ -121,11 +117,15 @@ def test_release_metadata():
         saved = json.loads((dist / "release_manifest.json").read_text(encoding="utf-8"))
         first_name = release_manifest.artifact_names()[0]
         first_sha = hashlib.sha256((dist / first_name).read_bytes()).hexdigest()
+        check("release_manifest 产物清单仅包含原生安装包与客户端 exe",
+              release_manifest.artifact_names() == ["Windows AI助手-Setup-27.1.1.exe", "Windows AI助手-客户端.exe"],
+              str(release_manifest.artifact_names()))
         check("write_manifest 生成 SHA256SUMS.txt / release_manifest.json 且哈希正确",
               len(manifest["files"]) == len(release_manifest.artifact_names())
               and any(line == f"{first_sha}  {first_name}" for line in sums)
               and saved["hash_algorithm"] == "SHA-256" and not saved["missing"]
-              and saved["native"] == "3.0.58" and saved["app"] == "1.48", str(saved)[:200])
+              and saved["native"] == "27.1.1" and saved["app"] == "27.1.1"
+              and "webview2" not in saved, str(saved)[:200])
         check("可选外部签名命令执行成功并记录签名状态与签名文件",
               manifest.get("signed") is True and manifest.get("signature_file") == "SHA256SUMS.txt.sig"
               and (dist / "SHA256SUMS.txt.sig").read_text(encoding="utf-8") == "SIGNED"

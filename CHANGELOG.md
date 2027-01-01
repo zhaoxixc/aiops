@@ -1,21 +1,19 @@
 # Windows AI助手 · 更新日志
 
-> 本文件保存原生管理端 v3.0.18 ～ v3.0.58 与 WebView2 管理端 v2.0.2 的完整版本更新记录（桌面版 v1.xx 版本号与原生版本一一对应，见各版本条目）。
+> 本文件保存原生管理端 v3.0.18 ～ v3.0.58 与 v27.1.1 的完整版本更新记录，以及历史 Tk 桌面版 / WebView2 管理端的版本条目。
 > 返回 [README.md](./README.md)。
 
 ---
 
 <!-- RELEASE_META:START -->
-### v3.0.58 安全与可靠性增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）
+### v27.1.1 原生单一维护线（原生管理端与远程协助客户端统一版本）
 
-在 v3.0.58 基础上增补三项安全、可靠性与性能优化（远程传输加密与本地 API 加固、发布元数据单一数据源与数据 schema 迁移 / 备份、操作记录与历史性能优化与 CI 分层），版本号与原安装包保持不变（`dist\data\` 真实数据与历史安装包保持不动）：
+v27.1.1 完成原生单一维护线整理并统一版本号（原生管理端 27.1.1 / 客户端 27.1.1）：
 
-- **远程传输加密（v3 协议）**：新增 `app/remote_crypto.py`，以规范化配对码经 HKDF-SHA256 派生加密 / 认证密钥，HMAC-SHA256-CTR 加密请求与响应正文并用 HMAC-SHA256 标签认证信封头与密文（Encrypt-then-MAC）；Python 客户端 / 协助端与 PowerShell 协助脚本同时支持 v3 与 v2，客户端遇到旧版协助端自动回退 v2（`ITEXE_REMOTE_REQUIRE_V3=1` 可禁止回退）并记录 `transport_fallback` 审计；`/api/remote/audit` 返回协议传输标记。
-- **本地 API 加固与敏感信息脱敏**：`server.py` 的 JSON / 文本 / 文件 / SSE / 页面响应统一附加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Cross-Origin-Resource-Policy: same-origin`、`Cross-Origin-Opener-Policy: same-origin` 与 `Permissions-Policy`，HTML 页面始终应用严格 CSP；拒绝 `Sec-Fetch-Site: cross-site`、非法 Host / Origin 与缺少会话凭据的浏览器请求；`secret.redact_text` / `redact_record` / `redact_obj` 覆盖 Bearer、`api_key` / `token` / `password` 键值、URL 查询参数、`X-ITEXE-Token`、`itexe_web_session` 与 `sk-` 密钥，应用于远程审计、协助端审计、操作输出与 HTTP 错误。
-- **发布元数据单一数据源与 SHA256 清单**：新增 `release_meta.json`（版本号、安装包名、WebView2 版本与增补说明），`tools/release_meta.py --write / --check` 同步并校验 README、CHANGELOG、`tools/build_native.py` 指南发布说明与 `dist\使用说明.txt`；`tools/release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`，支持通过 `ITEXE_SIGN_CMD` 调用外部签名命令生成签名。
-- **数据 schema 迁移与备份**：新增 `app/data_backup.py`，提供数据目录 ZIP 备份（清单 + 逐文件 SHA256、保留 20 份）、列表与校验还原（还原前自动创建安全备份、阻止路径穿越），新增 `GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`；`state.ensure_schema()` 升级至 schema v2，迁移前自动备份并记录迁移历史；`save_json` 使用线程唯一临时文件 + fsync + 失败清理；审计日志新增哈希链（`chain_prev` / `chain_hash`）与 `audit.verify_chain()` 完整性校验并在 `/api/remote/audit` 返回 `integrity`。
-- **操作记录与历史性能优化**：`state.fixes_revision()` 提供内容修订号，`GET /api/fixes` 返回 `revision` 并支持 `?since=` 条件查询（未变化返回 `unchanged: true`）与 `limit` / `offset` 分页；原生、Web 与 Tk 轮询改用 revision 条件请求；`/api/chat/history` 新增展示投影缓存、`revision`、`?since=` 与 `offset` 分页；`fixes.prune_history` / `clear_history` 清理前将移除的历史记录归档到 `data\archive\fixes_archive.jsonl`；`audit.query_events` 增加筛选结果缓存与哈希链校验缓存；新增 `tests\performance_test.py` 大数据量基准。
-- **CI 分层与回归测试**：新增 `.github/workflows/ci.yml` 与 `tools/ci.py`，按静态检查 / 单元与后端 / GUI / 原生 / WebView2 分层执行；新增 `tests\security_test.py`、`tests\data_reliability_test.py`、`tests\performance_test.py`，并保持既有版本与功能回归全部通过。
+- **清理不再维护的旧实现**：删除 Tk 管理端（desktop_controller.py、app/desktop/controller.py、notes_window.py、quick_tools_window.py、app/desktop/ssh_terminal.py、markdown_view.py、clipboard_image.py、clipboard_files.py）、WebView2 宿主（windows_host/、packaging/webview2.iss、tools/build_webview2.py）与旧分发打包脚本（tools/pack_release.py、tools/build_fast.py、packaging/install.ps1、uninstall.ps1、安装.cmd、卸载.cmd）；远程协助客户端（desktop_agent.py、app/desktop/agent.py 及其 theme / about_help / dialogs / tray / autostart 依赖）完整保留。
+- **单一构建与发布链**：新增 tools/build_common.py 提供公共构建常量与嵌入式 Python 后端装配，tools/build_client.py 使用 PyInstaller 构建 Windows AI助手-客户端.exe，tools/build_native.py 编译 windows_native/*.cs 并调用 Inno Setup 生成 Windows AI助手-Setup-27.1.1.exe，tools/build_release.py 与 build_exe.bat 串联完整发布流程并刷新 dist/SHA256SUMS.txt、dist/release_manifest.json。
+- **发布元数据与 CI**：release_meta.json 仅保留 installer 产物，release_manifest.py 清单仅记录安装包与客户端 exe，release_meta.py / version_sync.py / tools/ci.py / GitHub Actions 移除 WebView2、Tk 管理端与历史 zip 相关校验和任务；测试移除历史版本锚点文件并保留原生、后端、远程协议、安全、数据可靠性与可选 Web 回归。
+- **版本统一**：version.json 的 native 与 app 均为 27.1.1，原生程序文件版本 27.1.1.0，客户端 exe 文件版本 27.1.1，安装包名 Windows AI助手-Setup-27.1.1.exe；README / CHANGELOG / dist/原生管理端/使用说明.txt 同步更新。
 <!-- RELEASE_META:END -->
 
 ### v3.0.58 弹窗自适应布局 / 数据备份增强 / 视觉精细度（第 1、2、13 项，未变更版本号，原生 v3.0.58 / 桌面版 v1.48）

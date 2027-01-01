@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-_FALLBACK_VERSION = "1.48"
+_FALLBACK_VERSION = "27.1.1"
 
 
 def _read_version() -> str:

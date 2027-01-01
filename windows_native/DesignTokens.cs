@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace WindowsAIAssistant.Native
 {
-    // v3.0.58 设计规范增补：统一 Design Tokens（原生 / WebView2 / Tk 三端共享语义命名，唯一数据源 app/design_tokens.json）。
+    // v3.0.58 设计规范增补：统一 Design Tokens（原生 / Web / Tk 客户端共享语义命名，唯一数据源 app/design_tokens.json）。
     // 原生端以静态字段镜像同一套 token，Theme.Token* 属性直接读取；旧 Theme 字段保留兼容历史行为。
     internal sealed class TokenPalette
     {

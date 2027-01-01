@@ -3,7 +3,7 @@
     "name": "ITEXE Design Tokens",
     "version": "1.0.0",
     "themes": ["default", "night", "eye", "ink"],
-    "description": "Windows AI助手统一设计规范：原生（WinForms + Direct2D）、WebView2（Web）与 Tk 三端共享语义命名；旧版调色板键保留用于历史锚点兼容。"
+    "description": "Windows AI助手统一设计规范：原生（WinForms + Direct2D）、Web 与 Tk 客户端共享语义命名；旧版调色板键保留用于历史锚点兼容。"
   },
   "foundation": {
     "radius": {

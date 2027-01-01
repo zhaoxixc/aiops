@@ -1,6 +1,6 @@
 """生成发布 SHA256 清单（dist/SHA256SUMS.txt 与 dist/release_manifest.json），支持可选外部签名命令。
 
-清单文件来自 release_meta.json 的 latest 产物名及 dist 目录下的当前版本桌面版 exe。
+清单文件来自 release_meta.json 的 latest 产物名及 dist 目录下的远程协助客户端 exe。
 可选签名：设置环境变量 ITEXE_SIGN_CMD（例如 "gpg --detach-sign --yes"），本工具会以清单路径作为
 最后一个参数调用该命令；成功后记录签名文件（默认 dist/SHA256SUMS.txt.sig，可用 ITEXE_SIGN_OUTPUT 覆盖）。
 
@@ -22,7 +22,7 @@ DIST = ROOT / "dist"
 SUMS_FILE = DIST / "SHA256SUMS.txt"
 MANIFEST_FILE = DIST / "release_manifest.json"
 META_FILE = ROOT / "release_meta.json"
-EXTRA_ARTIFACTS = ("Windows AI助手-管理端.exe", "Windows AI助手-客户端.exe")
+EXTRA_ARTIFACTS = ("Windows AI助手-客户端.exe",)
 
 
 def _sha256(path: Path) -> str:
@@ -99,7 +99,6 @@ def write_manifest(dist_dir: Path | None = None, sign_cmd: str | None = None) ->
         "schema": 1,
         "native": str(meta.get("native") or ""),
         "app": str(meta.get("app") or ""),
-        "webview2": str(meta.get("webview2") or ""),
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "hash_algorithm": "SHA-256",
         "sums_file": SUMS_FILE.name,

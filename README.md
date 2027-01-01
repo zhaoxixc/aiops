@@ -4,11 +4,11 @@
 
 **面向 Windows 的本地 AI 排障与远程协助工作台**
 
-*把「AI 诊断 → 只读取证 → 人工审批 → 修改执行 → 一键还原 → 报告导出」串成完整闭环；原生 Direct2D 管理端、Tk 桌面版与可选 Web 版共用同一套 Python 后端。*
+*把「AI 诊断 → 只读取证 → 人工审批 → 修改执行 → 一键还原 → 报告导出」串成完整闭环；原生 Direct2D 管理端、Tk 远程协助客户端与可选 Web 版共用同一套 Python 后端。*
 
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](#install)
-[![Native: v3.0.58](https://img.shields.io/badge/Native-v3.0.58-07C160.svg)](#install)
-[![Desktop: v1.48](https://img.shields.io/badge/Desktop-v1.48-07C160.svg)](#install)
+[![Native: v27.1.1](https://img.shields.io/badge/Native-v27.1.1-07C160.svg)](#install)
+[![Client: v27.1.1](https://img.shields.io/badge/Client-v27.1.1-07C160.svg)](#install)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](#install)
 
 [核心能力](#features) · [快速开始](#install) · [远程协助](#remote) · [安全设计](#security) · [目录结构](#layout) · [自动化测试](#tests) · [常见问题](#faq) · [更新日志](./CHANGELOG.md)
@@ -25,14 +25,15 @@
 
 - **本机排障**：用自然语言描述问题，AI 通过只读工具查文件、进程、网络、硬件、事件日志和截图，先取证再下结论；需要修改系统时只能生成待确认方案，由你批准后才执行；
 - **远程协助**：管理端连接对方电脑上的独立客户端，体检、对话排查、修复、命令行全部在对方电脑上执行；配对码、设备分组、在线心跳、断线重连与远程审计一应俱全；
-- **开发友好**：后端仅依赖 Python 3.10+ 标准库，OpenAI 兼容接口可接任意网关或本地模型；原生管理端、Tk 桌面版与 Web 版三端同步，源码与数十个回归测试全部公开。
+- **开发友好**：后端仅依赖 Python 3.10+ 标准库，OpenAI 兼容接口可接任意网关或本地模型；原生管理端、远程协助客户端与可选 Web 版共用后端，源码与回归测试全部公开。
 
 | 形态 | 版本 | 技术栈 | 说明 |
 | --- | --- | --- | --- |
-| **原生管理端（推荐）** | v3.0.58 | C# 5 · WinForms · Direct2D / DirectWrite · 嵌入式 Python | `windows_native/`，Direct2D 自绘界面与四套主题，低资源占用 |
-| **Tk 桌面版（管理端 + 客户端）** | v1.48 | 纯标准库 tkinter · PyInstaller | `app/desktop/`，免安装双 exe，零运行时第三方依赖 |
-| **Web 版（可选）** | 随桌面版同步 | Python HTTP + SSE · 原生 HTML / CSS / JS | `server.py` + `web/`，仅监听 `127.0.0.1`，适合开发调试与备用 |
-| **WebView2 管理端（历史）** | v2.0.2 | WinForms · WebView2 · 嵌入式 Python | `windows_host/`，保留构建脚本与历史版本说明 |
+| **原生管理端（唯一维护管理端）** | v27.1.1 | C# 5 · WinForms · Direct2D / DirectWrite · 嵌入式 Python | `windows_native/`，Direct2D 自绘界面与四套主题，低资源占用 |
+| **远程协助客户端（独立 exe）** | v27.1.1 | 纯标准库 tkinter · PyInstaller | `desktop_agent.py` + `app/desktop/agent.py`，发给对方双击运行 |
+| **Web 版（可选）** | 随客户端同步 | Python HTTP + SSE · 原生 HTML / CSS / JS | `server.py` + `web/`，仅监听 `127.0.0.1`，适合开发调试与备用 |
+
+> Tk 管理端、WebView2 管理端与旧版免安装 / 快速启动 zip 已停止维护并清理，历史产物归档在本地 `dist\old\`。
 
 ---
 
@@ -71,7 +72,7 @@
 - **远程审计**：远程操作可查询、按设备 / 事件 / 时间筛选并导出 CSV / JSON；
 - **说明**：图形化远程桌面远控已在 v3.0.27 移除；需要交互式远程终端时使用内置 SSH 终端，AI 仍可用只读工具截取对方屏幕（锁屏 / 安全桌面下无法看到桌面内容）。
 
-### 5. SSH 终端（三端内嵌）
+### 5. SSH 终端（原生 / Web 内嵌）
 
 - 基于 Windows 自带 OpenSSH（`ssh.exe`）+ ConPTY + 自研 VT 屏幕模拟（ANSI 16 / 256 / 真彩色、中文宽字符、回滚历史），纯标准库零第三方依赖；
 - 支持密码（经本机 DPAPI 加密保存，不落明文）、私钥、SSH Agent 三种认证，自动读取本机 `~/.ssh/config`，可保存主机、分组与备注；
@@ -88,9 +89,10 @@
 ### 7. 界面、主题与系统集成
 
 - 原生管理端采用三栏布局（诊断设备 + 一键体检 ｜ AI 诊断 / 命令行 / SSH 终端 / 笔记 / 常用工具 ｜ 修改确认与还原 / 操作记录），Direct2D / DirectWrite 自绘；
-- **四套主题**：默认、黑夜主题、护眼、墨水，三端同步、弹窗同步换色，选择写入 `ui_state.json` 并在启动时恢复；右侧修改方案详情与「完整方案」弹窗文字跟随主题 token，黑夜主题下保持可读；
+- **四套主题**：默认、黑夜主题、护眼、墨水，原生 / Web / 客户端同步、弹窗同步换色，选择写入 `ui_state.json` 并在启动时恢复；右侧修改方案详情与「完整方案」弹窗文字跟随主题 token，黑夜主题下保持可读；
 - **系统托盘**：点击关闭按钮收纳到托盘继续后台运行，左键单击 / 双击或右键菜单恢复，托盘菜单含打开主界面 / 帮助 / 关于 / 退出；管理端单实例，重复启动会唤起已收纳窗口；修改方案执行完成 / 失败或一键还原完成 / 失败时弹出系统托盘通知（窗口收纳到托盘或最小化时仍轮询状态）；
 - **运行数据维护**：清理临时文件、旧截图、旧主机信息、旧日志与旧备份，按保留天数 / 最近数量策略轮转；损坏 JSON 自动隔离并给出恢复提示；客户端支持开机自启（默认启用），双击右上角「管理员 / 标准用户」身份徽标打开客户端设置菜单，可管理「信任管理」与「开机自启」开关。
+- **版本统一**：`version.json` 的 `native` 与 `app` 均为 27.1.1，原生管理端程序文件版本 27.1.1.0、客户端 exe 文件版本 27.1.1，安装包名为 `Windows AI助手-Setup-27.1.1.exe`。
 
 ---
 
@@ -101,27 +103,28 @@
 - **操作系统**：Windows 10 / 11（x64）
 - **运行环境**：Python 3.10+（仅源码运行需要）、Windows 自带 PowerShell 5.1；无需 `pip install` 任何运行时依赖
 - **仓库说明**：本仓库只包含源码、构建脚本与测试；`data/`、`build/`、`dist/` 已通过 `.gitignore` 排除（运行数据可能含 API Key 与配对码，安装包与构建产物体积较大）。可执行成品请自行构建，或向作者获取。
-- **当前本地构建产物**：`dist\` 已生成原生安装器 `Windows AI助手-Setup-3.0.58.exe`、Tk 免安装版 / 快速启动版、独立客户端与 WebView2 安装器，并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`（当前未做 Authenticode 签名，分发前请核对 SHA256 清单）；`dist\` 属于本地构建输出，不纳入 Git。
+- **当前本地构建产物**：`dist\` 生成原生安装器 `Windows AI助手-Setup-27.1.1.exe` 与独立客户端 `Windows AI助手-客户端.exe`，并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`（当前未做 Authenticode 签名，分发前请核对 SHA256 清单）；`dist\` 属于本地构建输出，不纳入 Git。
 
-### 方式一：原生管理端（推荐，v3.0.58）
+### 方式一：原生管理端（唯一维护管理端，v27.1.1）
 
 ```bat
-python tools\version_sync.py          :: 校验版本号（native 3.0.58 / app 1.48）
-python tools\build_native.py          :: 构建原生管理端与安装包，产物在 dist\
+build_exe.bat                         :: 一键构建客户端 exe + 原生管理端 + 安装包 + SHA256 清单
+python tools\build_release.py         :: 等价于 build_exe.bat（步骤：图标/版本资源 -> 客户端 exe -> 原生管理端/安装包 -> 发布清单）
+python tools\build_client.py          :: 仅构建独立客户端 exe（dist\Windows AI助手-客户端.exe）
+python tools\build_native.py          :: 仅编译原生管理端并生成安装包（需已有客户端 exe）
+python tools\version_sync.py --check  :: 校验版本号（native 27.1.1 / app 27.1.1）
 ```
 
-原生安装器（`packaging\native.iss`，Inno Setup 用户级安装）默认安装到 `%LOCALAPPDATA%\Programs\Windows AI助手`，安装向导支持自定义目标目录；覆盖升级会保留 `data\notes` 与 `data\quick_tools.json` 等数据。构建需要本机已具备 Inno Setup、python-embed 运行时与 `build\` 下的相关依赖（详见 `tools\build_native.py`）。
+原生安装器（`packaging\native.iss`，Inno Setup 用户级安装）默认安装到 `%LOCALAPPDATA%\Programs\Windows AI助手`，安装向导支持自定义目标目录；覆盖升级会保留 `data\notes` 与 `data\quick_tools.json` 等数据。构建需要本机已具备 .NET Framework 4.x `csc.exe`、Inno Setup（`build\inno\compiler\ISCC.exe`）、`build\python-runtime\python-embed.zip`，以及用于客户端 exe 的 PyInstaller / Pillow（图标缺失时生成）。
 
-### 方式二：Tk 桌面版（v1.48）
+### 方式二：Tk 远程协助客户端（v27.1.1，随安装包或单独分发）
 
 ```bat
-python desktop_controller.py         :: 源码运行管理端
 python desktop_agent.py              :: 源码运行客户端（默认端口 28765）
-build_exe.bat                        :: 打包两个单文件 exe + 免安装 zip（需要 pyinstaller、pillow）
-build_exe.bat --fast                 :: 额外生成「快速启动版」目录模式 zip
+python tools\build_client.py         :: 打包单文件客户端 exe 到 dist\（需要 pyinstaller、pillow）
 ```
 
-解压发布 zip 后双击 `安装.cmd` 可安装到 `%LOCALAPPDATA%\Programs\Windows AI助手`（桌面 / 开始菜单快捷方式 + HKCU 卸载项，无需管理员）；`卸载.cmd` 会询问是否保留 `data` 目录。
+客户端为独立可执行文件，直接发送给需要协助的人双击运行即可；原生安装包会在安装目录附带同一份客户端 exe 并创建快捷方式。
 
 ### 方式三：Web 版（可选，开发调试 / 备用）
 
@@ -193,7 +196,7 @@ python tools\sync_opencode_config.py --provider <provider> --model <model>
 - **远程传输加密（v4 AES-256-GCM）**：`app/remote_crypto.py` 优先调用 Windows CNG / BCrypt AES-256-GCM（Python 与 PowerShell 协助端同步支持；纯 Python 实现兜底，`ITEXE_AES_GCM_PURE=1` 可强制），由规范化配对码经 HKDF-SHA256 派生密钥，Encrypt-then-MAC 认证信封头与密文；客户端按 v4 → v3 → v2 协商并缓存对方版本，兼容旧版 v3 / v2，回退由设置项「允许回退 v2」控制（`ITEXE_REMOTE_REQUIRE_V3=1` 同样禁止回退），设备卡片与审计弹窗显示传输加密状态；
 - **本地 API 加固**：`server.py` 所有 JSON / 文本 / 文件 / SSE 响应统一附加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Cross-Origin-Resource-Policy`、`Cross-Origin-Opener-Policy` 与 `Permissions-Policy`，HTML 页面始终应用严格 CSP；拒绝 `Sec-Fetch-Site: cross-site`、非法 Host / Origin 与缺少会话令牌的浏览器请求；桌面模式要求随机 `X-ITEXE-Token` + `127.0.0.1` Host；Web 模式令牌可经一次性链接换取 HttpOnly + SameSite=Strict Cookie；
 - **敏感信息脱敏**：`app/secret.py` 的 `redact_text` / `redact_record` / `redact_obj` 覆盖 Bearer、`api_key` / `token` / `password` 键值、URL 查询参数、`X-ITEXE-Token`、`itexe_web_session` 与 `sk-` 密钥，并统一应用于远程审计、协助端审计、操作输出与 HTTP 错误；配置中的 API Key 与 SSH 密码使用 Windows DPAPI 加密落盘；
-- **数据可靠性与完整性**：`state.ensure_schema()` 升级到 schema v3（v2 → v3 迁移把操作记录 / 按主机历史 / 审计日志导入 SQLite 索引 `data/itexe.db`，迁移前自动创建数据备份并记录迁移历史）；`app/data_backup.py` 提供数据目录 ZIP 备份 / 列表 / SHA256 校验还原（`GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`），三端数据维护弹窗可查看备份、立即备份、校验还原并配置自动定期备份；审计日志使用 HMAC-SHA256 哈希链（密钥经 DPAPI 保存于 `data/remote_audit_chain_key.dat`，兼容旧 SHA-256 记录，`verify_chain()` 检测篡改、删除与截断）并支持定期导出锚点（`data/audit_anchors/`、`POST /api/remote/audit/anchor`）；操作记录清理前自动归档到 `data/archive/fixes_archive.jsonl`；
+- **数据可靠性与完整性**：`state.ensure_schema()` 升级到 schema v3（v2 → v3 迁移把操作记录 / 按主机历史 / 审计日志导入 SQLite 索引 `data/itexe.db`，迁移前自动创建数据备份并记录迁移历史）；`app/data_backup.py` 提供数据目录 ZIP 备份 / 列表 / SHA256 校验还原（`GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`），原生 / Web 数据维护弹窗可查看备份、立即备份、校验还原并配置自动定期备份；审计日志使用 HMAC-SHA256 哈希链（密钥经 DPAPI 保存于 `data/remote_audit_chain_key.dat`，兼容旧 SHA-256 记录，`verify_chain()` 检测篡改、删除与截断）并支持定期导出锚点（`data/audit_anchors/`、`POST /api/remote/audit/anchor`）；操作记录清理前自动归档到 `data/archive/fixes_archive.jsonl`；
 - **提示词约束**：系统提示明确要求「先取证再下结论、禁止声称已执行、一个方案只解决一个独立故障、不重启 / 不删个人文件」。
 
 > 安全边界说明：只读保护是命令模式黑名单 + 只读白名单的**尽力防护**，并不是安全沙箱；局域网远程协助默认使用 v4 AES-256-GCM 加密（兼容 v3 加密与 v2 旧协议；回退 v2 时仅 HMAC 签名、不加密正文，可在设置中禁止回退 v2），定位为内网工具，跨网段或公网使用建议配合 VPN 并设置高强度随机配对码；本地 HTTP 仅监听 `127.0.0.1`，由会话令牌、Host / Origin 校验与安全响应头保护。
@@ -215,22 +218,20 @@ itexe/
 │  ├─ storage.py / search.py # SQLite 本地存储索引（data/itexe.db）与全局搜索聚合
 │  ├─ ssh_terminal.py / ssh_agent.py / notes.py / quick_tools.py / maintenance.py
 │  ├─ attachments.py / ocr.py / win_ocr.ps1 / secret.py / util.py
-│  ├─ design_tokens.json / design_tokens.py # 三端统一设计 token（含密度与语义色）
-│  ├─ desktop/              # Tk 管理端与客户端界面（controller.py、agent.py、theme.py、tray.py 等）
+│  ├─ design_tokens.json / design_tokens.py # 统一设计 token（原生 / Web / Tk 客户端共享）
+│  ├─ desktop/              # Tk 远程协助客户端界面（agent.py、theme.py、about_help.py、dialogs.py、tray.py、autostart.py）
 │  └─ resources/            # host-info.ps1
 ├─ server.py                # 可选 Web 版服务（HTTP + SSE）
-├─ desktop_controller.py    # Tk 管理端入口
-├─ desktop_agent.py         # Tk 客户端入口
+├─ desktop_agent.py         # Tk 远程协助客户端入口
 ├─ windows_native/          # 原生管理端（C# 5 / WinForms / Direct2D / DirectWrite）
-├─ windows_host/            # WebView2 管理端宿主（历史 v2.0.2）
 ├─ web/                     # Web 版前端（index.html / styles.css / app.js）
 ├─ remote_agent/            # PowerShell 版协助端（备用）
-├─ packaging/               # Inno Setup 脚本与安装 / 卸载脚本
-├─ tools/                   # 构建、打包、版本同步、发布元数据 / SHA256 清单、视觉回归比对（visual_regression.py）、CI 分层入口（ci.py）
-├─ tests/                   # 自动化回归测试（含 security / data_reliability / performance；visual_baselines 为视觉回归基线截图）
-├─ .github/workflows/ci.yml # GitHub Actions 分层 CI（static / unit+backend / native / gui+versions / webview2）
-├─ release_meta.json        # 发布元数据单一数据源（版本、安装包名、WebView2 版本与增补说明）
-├─ version.json             # 版本单一来源：native 3.0.58 / app 1.48
+├─ packaging/               # native.iss（Inno Setup 原生安装脚本）与 app.manifest
+├─ tools/                   # 构建（build_release / build_client / build_native / build_common）、版本同步、发布元数据 / SHA256 清单、视觉回归比对（visual_regression.py）、CI 分层入口（ci.py）
+├─ tests/                   # 自动化回归测试（含 security / data_reliability / performance / native_regression；visual_baselines 为视觉回归基线截图）
+├─ .github/workflows/ci.yml # GitHub Actions 分层 CI（static / unit-backend / native / gui-versions）
+├─ release_meta.json        # 发布元数据单一数据源（版本、安装包名与增补说明）
+├─ version.json             # 版本单一来源：native 27.1.1 / app 27.1.1
 ├─ CHANGELOG.md             # 版本更新记录
 └─ README.md
 ```
@@ -247,21 +248,19 @@ itexe/
 
 ```bat
 :: 当前版本重点回归
-python tests\v3058_test.py            :: 主题切换颜色修复、C# 5 / 文档 / 行为探针（14 项）
-python tests\v3058_optimize_test.py   :: v3.0.58 增补项（数据备份 / 审计锚点 / SQLite / 视觉回归等，72 项）
-python tests\security_test.py         :: v4 / v3 加密、v2 回退、本地 API 加固与脱敏（57 项）
-python tests\data_reliability_test.py :: 发布清单、数据备份 / 还原 / schema 迁移、审计 HMAC 链（79 项）
+python tests\security_test.py         :: v4 / v3 加密、v2 回退、本地 API 加固与脱敏
+python tests\data_reliability_test.py :: 发布元数据 / SHA256 清单、数据备份 / 还原 / schema 迁移、审计 HMAC 链
 python tests\performance_test.py      :: 操作记录 / 历史 / 审计性能基准
 
 :: 主要端到端 / 模块测试
-python tests\desktop_test.py           :: Tk 管理端 + 客户端（创建窗口）
-python tests\ssh_terminal_test.py      :: SSH 终端与 ConPTY
-python tests\tools_test.py             :: 只读工具、附件、模型设置、体检
+python tests\round2_test.py            :: 数据恢复、审计、维护
 python tests\remote_test.py            :: Web + PowerShell 协助端
 python tests\smoke_test.py             :: Web 版冒烟
-python tests\webview2_test.py          :: WebView2 管理端（需先构建测试宿主）
-python tests\round2_test.py            :: 数据恢复、审计、维护
-python tests\exe_test.py               :: exe 成品测试（需先打包）
+python tests\ssh_terminal_test.py      :: SSH 后端 / ConPTY / 文件传输
+python tests\tools_test.py             :: 只读工具、附件、模型设置、体检
+python tests\features5_test.py         :: SSH 断点续传、报告诊断摘要、体检摘要卡与回答内联操作
+python tests\optimization_test.py      :: 历史缓存与客户端启动回归
+python tests\design_system_test.py     :: Design Tokens / 主题对比度 / Web Playwright / Tk 客户端主题探针
 
 :: 原生管理端回归（需先构建测试宿主）
 python tools\build_native.py --test-host --host-only
@@ -270,9 +269,9 @@ python tests\native_regression.py functional
 python tools\visual_regression.py compare --candidate build\native-dialog-previews --baseline tests\visual_baselines
 ```
 
-`tests\v3038_test.py` ～ `tests\v3058_test.py` 为各版本特性回归（编码规范、C# 5 语法、禁用词、三端静态锚点与行为探针），`tests\v3058_optimize_test.py` 覆盖 v3.0.58 增补项；`tests\native_benchmark.py` 与 `tests\native_restore_frames.py` 用于原生性能与窗口恢复画面测试；`tests\visual_baselines\` 下有 66 张原生视觉回归基线（含四主题 × 100% / 125% / 150% 矩阵与 175% 缩放）。
+`tests\native_restore_frames.py` 与 `tests\native_restore_test.py` 用于原生窗口恢复画面与还原测试；`tests\visual_baselines\` 下有 66 张原生视觉回归基线（含四主题 × 100% / 125% / 150% 矩阵与 175% 缩放）。安装器迁移 / 升级 / 卸载场景可用 `python tests\native_install_test.py --upgrade` 验证。
 
-**v3.0.58 增补测试与 CI 分层**：`tests\security_test.py`（v4 AES-256-GCM / v3 加密固定向量、篡改与重放拒绝、旧 v2 回退、HTTP 安全响应头与 token 校验、敏感信息脱敏）、`tests\data_reliability_test.py`（发布元数据与 SHA256 清单 / 数据备份还原 / schema v2 → v3 迁移 / 审计 HMAC 链 / 新接口）、`tests\performance_test.py`（操作记录 revision 条件查询与分页 / 历史投影缓存 / 审计大日志与哈希链基准）。统一入口 `python tools\ci.py --layer static|unit|backend|gui|versions|native|webview2|all`（`--list` 查看各层，`--strict` 在缺少 dist 产物时改为失败），GitHub Actions 工作流见 `.github\workflows\ci.yml`（static / unit-backend / native / gui-versions / webview2 五个 job；native job 自动安装 `pillow` / `playwright` / `pyinstaller`，干净检出自动生成测试后端并构建客户端，并在 1024×768 小分辨率 Runner 上通过标准测试窗口与缩放探针适配）；发布元数据单一数据源 `release_meta.json` 由 `python tools\release_meta.py --check|--write` 同步校验 README / CHANGELOG / 构建指南 / 使用说明，`python tools\release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`（支持 `ITEXE_SIGN_CMD` 可选签名，当前未签名）。
+**CI 分层**：统一入口 `python tools\ci.py --layer static|unit|backend|gui|versions|native|all`（`--list` 查看各层）。GitHub Actions 工作流见 `.github\workflows\ci.yml`（static / unit-backend / native / gui-versions 四个 job；native job 自动安装 `pillow` / `playwright` / `pyinstaller` 并构建测试宿主与客户端 exe，gui-versions job 安装 `pillow` / `playwright` 运行客户端、设计规范与工具回归）。发布元数据单一数据源 `release_meta.json` 由 `python tools\release_meta.py --check|--write` 同步校验 README / CHANGELOG / 原生管理端使用说明，`python tools\release_manifest.py` 生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`（仅记录安装包与客户端 exe，支持 `ITEXE_SIGN_CMD` 可选签名，当前未签名）。
 
 ---
 
@@ -287,8 +286,8 @@ python tools\visual_regression.py compare --candidate build\native-dialog-previe
 5. **附件格式与大小**：单次最多添加 4 个附件（图片 ≤ 8 MB、文档 ≤ 20 MB），也支持剪贴板粘贴；旧版二进制 Office（.doc / .xls / .ppt）与加密 PDF 不能直接提取文本，请另存为现代格式或 PDF；扫描版 PDF 依赖 Windows 内置 OCR（最多前 30 页）。
 6. **自动还原**：依赖模型在方案中给出 `rollback_commands`，未提供时只能按「还原说明」手动处理。
 7. **数字签名**：安装包 / 可执行文件未做 Authenticode 签名，首次运行可能触发 SmartScreen 提示；当前 `dist\release_manifest.json` 也标记为未签名（`signed: false`），分发前请用 `dist\SHA256SUMS.txt` / `release_manifest.json` 核验完整性并确认来源后再运行。
-8. **WebView2 历史壳**：依赖系统 WebView2 Runtime；新功能以原生管理端与 Tk 桌面版为准，WebView2 版为历史 v2.0.2 保留。
-9. **桌面会话依赖**：原生管理端与 WebView2 管理端需要 Windows 桌面会话；无图形会话的服务器环境请使用 Web 版（仅本机访问）。
+8. **维护范围**：当前仅维护原生管理端、Python 后端与远程协助客户端 exe；Tk 管理端、WebView2 管理端与旧版 zip 分发已停止维护并清理，历史安装包保留在本地 `dist\old\`。
+9. **桌面会话依赖**：原生管理端与 Tk 客户端需要 Windows 桌面会话；无图形会话的服务器环境请使用 Web 版（仅本机访问）。
 10. **PDF 报告导出依赖本机浏览器**：PDF 由本机 Edge / Chrome 无头模式生成；未安装可用浏览器时请改用 Markdown / HTML 导出。
 
 ---
@@ -312,21 +311,21 @@ python tools\visual_regression.py compare --candidate build\native-dialog-previe
 
 ## 十、更新日志
 
-当前最新版本：**原生管理端 v3.0.58 · 桌面版 v1.48**。
+当前最新版本：**原生管理端 v27.1.1 · 客户端 v27.1.1**。
 
 <!-- RELEASE_META:START -->
-- **v3.0.58 安全与可靠性增补（未变更版本号，原生 v3.0.58 / 桌面版 v1.48）**：远程协助新增 v3 传输加密（HKDF-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC，兼容旧 v2 自动回退）；本地 HTTP 服务统一安全响应头与跨站 / 回源校验，日志 / 审计 / 操作输出统一脱敏；发布元数据单一数据源 `release_meta.json` 并同步校验 README / CHANGELOG / 指南 / 使用说明，生成发布 SHA256 清单；数据 schema 迁移前自动备份 + 数据目录 ZIP 备份 / 恢复 + 审计日志哈希链完整性校验；操作记录 revision 条件轮询与历史投影缓存 / 分页 / 归档，CI 分层（静态 / 单元 / 后端 / GUI / 原生 / WebView2）。
+- **v27.1.1 原生单一维护线（原生管理端与远程协助客户端统一版本）**：清理 Tk 管理端、WebView2 宿主与历史 zip / 安装脚本打包代码，保留原生管理端、Python 后端、Tk 远程协助客户端与可选 Web 版；新增 tools/build_common.py / build_client.py / build_release.py 统一构建入口；原生安装包与客户端 exe 统一版本 27.1.1，发布清单仅记录 Setup-27.1.1.exe 与 Windows AI助手-客户端.exe。
 <!-- RELEASE_META:END -->
 
 - **v3.0.58 优化推进增补（第 1、3、4、5、7 项）**：远程传输升级 Windows CNG AES-256-GCM（v4 协议，兼容 v3 / v2，可设置是否允许回退 v2，设备卡片显示加密状态）；原生 / Tk / Web 数据维护弹窗新增数据备份 / 还原界面与自动定期备份，审计弹窗新增导出锚点与允许回退 v2 开关；审计哈希链改为 HMAC-SHA256（DPAPI 密钥保护）并支持定期导出锚点；操作记录 / 按主机历史 / 审计日志迁入 SQLite（`data/itexe.db`，schema v3）；笔记草稿恢复、Ctrl+K 全局搜索 / 命令面板、托盘完成通知、125% / 150% 缩放与多显示器适配及视觉回归基线比对；
 - **v3.0.58 / v1.48**：修复主题切换后会话颜色错乱（RichEdit 颜色表去重、`ReplaceThemeColors` 映射、`ChatFeed.contentTheme` 与 `RefreshThemeRtf` 专用换色路径，`ForeColor` setter 不再破坏语义色）；
 - **v3.0.58 设计规范增补**：统一 Design Tokens（`app/design_tokens.json` 唯一数据源，三端语义 token 同步）；正文 13.5px / 行高 1.55、Cascadia Mono / Consolas 等宽代码日志与阅读宽度上限；四主题对比度自动回归（正文 ≥ 4.5:1、关键文字 ≥ 7:1）与墨水主题彩色语义 accent；按钮 / 输入框 / 下拉 / 卡片 / 徽标 / 表格 / 弹窗 / 滚动条统一组件规范与线性图标，状态徽标纯文字胶囊（颜色 + 文字双编码，切换主题实时换色）；150~200ms 主题 / 页签 / 弹层动效并尊重系统「减弱动态效果」；流式输出稳定布局与统一滚动跟随（仅位于底部时跟随，上滚后保持阅读位置）；
 - **v3.0.58 优化增补（第 1、2、13 项）**：原生弹窗新增 `AutoFitDialog` 行高测量与自适应（`SurfaceDialog` 加载时自动修正过小固定行高 / 收紧多余空白），全部弹窗回归接入统一布局健康断言（控件不越界 / 按钮不重叠 / 底部留白）与淡入完成等待；全量视觉回归覆盖四主题 × 100% / 125% / 150% 缩放与 175% 走查，`tools/visual_regression.py` 支持 `--mask` 与 `masks.json` 动态区域掩码，`tests/visual_baselines/` 收录 66 张稳定弹窗截图；数据备份新增还原前差异预览、导出到指定位置 / 外部 ZIP 校验导入 / Web 上传导入 / 删除旧备份、校验状态与搜索 / 标签筛选、自动备份上次 / 下次时间状态与后台周期维护；视觉精细度统一成功 / 失败 / 信息轻提示（原生 `AppToast`、Tk `show_toast(kind)`、Web `toastOk` / `toastErr`）、语义状态胶囊与空状态插画、舒适 / 紧凑密度切换（Design Tokens `density` + Web 主题菜单切换 + 原生 / Tk 密度辅助）；
-- **设备卡片与稳定性修复**：左侧远程设备卡片不再显示「分组：」前缀，直接显示分组名并按可用宽度紧凑展示「分组名 · 加密状态 · MAC」（原生支持悬停查看完整详情，Tk / Web 同步去掉前缀）；同步修复英文系统 Runner 上笔记保存中文乱码（RichTextBox 省略代码页头时按 GBK 解码）、小屏 / 高 DPI 回归适配与 GitHub Actions 稳定性问题，当前 CI 五个 job 全部通过；
+- **设备卡片与稳定性修复**：左侧远程设备卡片不再显示「分组：」前缀，直接显示分组名并按可用宽度紧凑展示「分组名 · 加密状态 · MAC」（原生支持悬停查看完整详情，Tk / Web 同步去掉前缀）；同步修复英文系统 Runner 上笔记保存中文乱码（RichTextBox 省略代码页头时按 GBK 解码）、小屏 / 高 DPI 回归适配与 GitHub Actions 稳定性问题；
 - **v3.0.57**：四套主题会话适配（会话文字对比度适配）、SSH 主机「已连接」徽标、SSH 与 AI 结果区高度可拖动（`ssh_ai_height`）、开发者信息显示版本号；
 - **v3.0.56**：高危修改方案二次确认批准（不再永久禁用，批准时列出命中规则并要求再次确认，记录 `lint_override`）；
 - **v3.0.55 / v3.0.54**：SSH 终端每台主机独立会话；每个主机的 AI 诊断会话独立；
-- 更早版本（原生 v3.0.18 ～ v3.0.57 与 WebView2 v2.0.2）的完整更新记录见 **[CHANGELOG.md](./CHANGELOG.md)**。
+- 更早版本（原生 v3.0.18 ～ v3.0.58 与历史 WebView2 / Tk 管理端）的完整更新记录见 **[CHANGELOG.md](./CHANGELOG.md)**。
 
 ---
 

@@ -3,8 +3,8 @@
 单一数据源：仓库根目录 release_meta.json（版本号必须与 version.json 一致）。
 - README.md / CHANGELOG.md：在 `<!-- RELEASE_META:START -->` 与 `<!-- RELEASE_META:END -->` 之间生成增补说明；
 - tools/build_native.py：通过 `release_meta.guide_release_notes()` 追加指南发布说明（不再手写重复文案）；
-- dist/使用说明.txt：存在时同步 `v1.48 更新（原生管理端 v3.0.58：...）` 增补段落；
-- 校验安装包名、WebView2 版本与文档 / 构建钩子一致。
+- dist/原生管理端/使用说明.txt：存在时同步 `v27.1.1 更新（...）` 增补段落；
+- 校验安装包名、版本号与文档 / 构建钩子一致。
 
 用法：
   python tools/release_meta.py --check    # 只校验（默认）
@@ -23,7 +23,7 @@ META_FILE = ROOT / "release_meta.json"
 VERSION_FILE = ROOT / "version.json"
 README_FILE = ROOT / "README.md"
 CHANGELOG_FILE = ROOT / "CHANGELOG.md"
-USAGE_FILE = ROOT / "dist" / "使用说明.txt"
+USAGE_FILE = ROOT / "dist" / "原生管理端" / "使用说明.txt"
 BUILD_NATIVE_FILE = ROOT / "tools" / "build_native.py"
 START_MARK = "<!-- RELEASE_META:START -->"
 END_MARK = "<!-- RELEASE_META:END -->"
@@ -147,11 +147,14 @@ def _sync_usage(text: str, block: str) -> str:
     start = next((i for i, line in enumerate(lines) if line.strip() == heading), -1)
     if start >= 0:
         end = start + 1
-        while end < len(lines) and not re.match(r"^v1\.\d+ 更新", lines[end]):
+        while end < len(lines) and not re.match(r"^v\d+(?:\.\d+)+ 更新", lines[end]):
             end += 1
+        trailing_empty = end == len(lines) and bool(lines) and lines[-1] == ""
+        if trailing_empty:
+            end -= 1
         lines[start:end] = block.split("\n")
         return "\n".join(lines)
-    anchor = next((i for i, line in enumerate(lines) if re.match(r"^v1\.\d+ 更新", line)), -1)
+    anchor = next((i for i, line in enumerate(lines) if re.match(r"^v\d+(?:\.\d+)+ 更新", line)), -1)
     if anchor < 0:
         return text.rstrip("\n") + "\n" + block + "\n"
     lines[anchor:anchor] = block.split("\n")
@@ -160,8 +163,12 @@ def _sync_usage(text: str, block: str) -> str:
 
 def apply() -> list[str]:
     changes: list[str] = []
+    versions = load_versions()
     readme = _read_doc(README_FILE)
-    new_readme = _replace_marked(readme, readme_block(), "当前最新版本：**原生管理端 v3.0.58 · 桌面版 v1.48**。\n")
+    new_readme = _replace_marked(
+        readme, readme_block(),
+        f"当前最新版本：**原生管理端 v{versions['native']} · 客户端 v{versions['app']}**。\n",
+    )
     if new_readme != readme:
         _write_doc(README_FILE, new_readme)
         changes.append("README.md")
@@ -176,7 +183,7 @@ def apply() -> list[str]:
         new_usage = _sync_usage(usage, usage_block())
         if new_usage != usage:
             _write_doc(USAGE_FILE, new_usage)
-            changes.append("dist/使用说明.txt")
+            changes.append("dist/原生管理端/使用说明.txt")
     return changes
 
 
@@ -194,15 +201,16 @@ def check() -> list[str]:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", updated):
         errors.append("release_meta.json 的 updated_at 应为 YYYY-MM-DD")
     latest = meta.get("latest") if isinstance(meta.get("latest"), dict) else {}
+    if not latest:
+        errors.append("release_meta.json 缺少 latest 发布产物")
     for key, value in latest.items():
         text = str(value or "")
         if not text:
             errors.append(f"release_meta.json 的 latest.{key} 为空")
             continue
-        if key in ("installer", "desktop_zip", "fast_zip") and f"{versions['app'] if key != 'installer' else versions['native']}" not in text:
+        expected = versions["native"] if key == "installer" else versions["app"]
+        if expected not in text:
             errors.append(f"release_meta.json 的 latest.{key} 未包含当前版本号：{text}")
-        if key == "webview2_installer" and str(meta.get("webview2") or "") not in text:
-            errors.append(f"release_meta.json 的 latest.{key} 未包含 WebView2 版本号：{text}")
     addenda = meta.get("addenda") if isinstance(meta.get("addenda"), list) else []
     if not addenda:
         errors.append("release_meta.json 缺少 addenda 增补说明")
@@ -219,13 +227,9 @@ def check() -> list[str]:
     else:
         errors.append("缺少 tools/build_native.py")
     if USAGE_FILE.exists() and usage_block() not in _read_doc(USAGE_FILE):
-        errors.append("dist/使用说明.txt 的增补段落未与 release_meta.json 同步")
-    web = str(meta.get("webview2") or "")
-    if web:
-        for rel in ("tools/build_webview2.py", "packaging/webview2.iss"):
-            path = ROOT / rel
-            if path.exists() and web not in path.read_text(encoding="utf-8-sig", errors="replace"):
-                errors.append(f"{rel} 未包含 release_meta.json 的 WebView2 版本号 {web}")
+        errors.append("dist/原生管理端/使用说明.txt 的增补段落未与 release_meta.json 同步")
+    if "webview2" in meta:
+        errors.append("release_meta.json 仍包含已淘汰的 webview2 字段")
     return errors
 
 
@@ -244,7 +248,7 @@ def main() -> int:
             print("  - " + err)
         return 1
     versions = load_versions()
-    print(f"发布元数据一致：native={versions['native']} app={versions['app']} webview2={load_meta().get('webview2')}")
+    print(f"发布元数据一致：native={versions['native']} app={versions['app']}")
     return 0
 
 

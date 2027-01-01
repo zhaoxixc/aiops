@@ -56,6 +56,19 @@ def free_port():
     return p
 
 
+def make_png(w, h, rgba):
+    """纯标准库生成 RGBA PNG（测试 read_image / 附件图片使用）。"""
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + bytes(rgba[y * w * 4:(y + 1) * w * 4]) for y in range(h))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
 def make_bmp24(w, h, rgb=(30, 120, 220)):
     """纯标准库生成 24 位 BMP（用于测试 read_image 的格式转换）。"""
     import struct
@@ -276,8 +289,7 @@ def main():
         check("工具分发：read_text_file", res.get("ok") is True and "读取" in summ, summ)
 
         # ---- 读图工具（read_image）：PNG / BMP 转换 / 错误格式 / 工具分发给模型的内容
-        from app.desktop import clipboard_image as ci
-        png_bytes = ci.encode_png(32, 24, bytes([0, 128, 255, 255]) * (32 * 24))
+        png_bytes = make_png(32, 24, bytes([0, 128, 255, 255]) * (32 * 24))
         img_path = p / "截图 test.png"
         img_path.write_bytes(png_bytes)
         r_img = probes.probe_read_image(str(img_path))
@@ -321,7 +333,6 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
 
     print("== 1.5 截屏工具：真实截屏并保存到 data\\screenshots ==")
-    from app.desktop import clipboard_image as ci
     from app.util import SCREENSHOT_DIR as SHOT_DIR
     res_shot, summ_shot = tools.execute_tool("capture_screenshot", {})
     shot_data = res_shot.get("data") or {}
@@ -412,7 +423,7 @@ $g.FillRectangle($brush, 0, 26, 64, 10); $brush.Dispose(); $g.Dispose()
               repr(r_rtf.get("text")))
 
         png_att = atmp / "图片.png"
-        png_att.write_bytes(ci.encode_png(12, 8, bytes([255, 0, 0, 255]) * 96))
+        png_att.write_bytes(make_png(12, 8, bytes([255, 0, 0, 255]) * 96))
         r_png = attach_mod.read_attachment(png_att)
         check("附件读取：图片读取为 data URL（供模型直接查看）",
               r_png.get("kind") == "image" and r_png.get("mime") == "image/png"
@@ -1254,7 +1265,7 @@ $g.FillRectangle($brush, 0, 26, 64, 10); $brush.Dispose(); $g.Dispose()
 
             # ---- Agent 读图流程：工具返回图片 → 界面 image 事件 + 下一步模型请求带图片消息
             agent_img = DATA / "agent_view.png"
-            agent_img.write_bytes(ci.encode_png(24, 18, bytes([10, 200, 30, 255]) * (24 * 18)))
+            agent_img.write_bytes(make_png(24, 18, bytes([10, 200, 30, 255]) * (24 * 18)))
             state.update_config({"llm": dict(scfg["llm"], max_rounds=0, reasoning_effort="high")})
             ScriptedGateway.mode = "image"
             ScriptedGateway.target_path = str(agent_img)

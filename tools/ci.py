@@ -2,16 +2,14 @@
 
 用法：
   python tools/ci.py --layer static        # 编码 / 禁用字符 / C# 5 语法 / JSON / 语法编译 / 发布元数据 / 版本生成校验
-  python tools/ci.py --layer unit          # 新增安全、数据可靠性、性能回归（无第三方依赖、无需 dist 产物）
-  python tools/ci.py --layer backend       # 本地 HTTP 接口与远程协助端到端（round2 + remote）
-  python tools/ci.py --layer gui           # Tk 桌面端 / 功能 / SSH 回归（需要先构建 dist 资源）
-  python tools/ci.py --layer versions      # v3.0.38 ~ v3.0.58 版本回归 + 设计规范 + 工具回归（需要 dist 资源）
+  python tools/ci.py --layer unit          # 安全、数据可靠性、性能回归（无第三方依赖、无需 dist 产物）
+  python tools/ci.py --layer backend       # 本地 HTTP 接口、Web 冒烟与远程协助端到端（round2 + remote + smoke）
+  python tools/ci.py --layer gui           # Tk 客户端 / 功能 / SSH 回归（无需 dist 安装包）
+  python tools/ci.py --layer versions      # 设计规范与工具回归（design_system + tools）
   python tools/ci.py --layer native        # 生成图标 + 测试宿主 + 原生 dialogs / functional 回归
-  python tools/ci.py --layer webview2      # WebView2 管理端端到端回归（需要先构建 dist/WebView2管理端）
-  python tools/ci.py --layer all           # 依次执行以上全部（缺少 dist 产物时默认跳过并提示，--strict 改为失败）
+  python tools/ci.py --layer all           # 依次执行以上全部（--strict 用于发布前严格模式）
 
-说明：全新检出仓库时 dist/（被 .gitignore 忽略）不存在，gui / versions / webview2 层默认标记 SKIP；
-本地或发布流程先执行构建脚本后即可完整运行，--strict 用于发布前强制要求全部依赖产物存在。
+说明：dist/（被 .gitignore 忽略）不纳入仓库；native 层会自动构建测试宿主并在缺少客户端 exe 时使用 PyInstaller 构建。
 """
 from __future__ import annotations
 
@@ -33,31 +31,25 @@ for extra in (str(ROOT), str(TOOLS)):
 LAYERS: dict[str, list[str]] = {
     "static": [],
     "unit": ["security_test.py", "data_reliability_test.py", "performance_test.py"],
-    "backend": ["round2_test.py", "remote_test.py"],
-    "gui": ["optimization_test.py", "features5_test.py", "desktop_test.py", "ssh_terminal_test.py"],
-    "versions": ([f"v{year}_test.py" for year in range(3038, 3059)]
-                 + ["design_system_test.py", "tools_test.py"]),
-    "webview2": ["webview2_test.py"],
+    "backend": ["round2_test.py", "remote_test.py", "smoke_test.py"],
+    "gui": ["optimization_test.py", "features5_test.py", "ssh_terminal_test.py"],
+    "versions": ["design_system_test.py", "tools_test.py"],
     "native": [],
 }
-VERSION_TESTS = [f"v{year}_test.py" for year in range(3038, 3059)]
-NEEDS_DIST_GUIDE = set(VERSION_TESTS) | {
-    "desktop_test.py", "features5_test.py", "ssh_terminal_test.py",
-    "design_system_test.py", "tools_test.py",
-}
+NEEDS_DIST_GUIDE: set[str] = set()
 BANNED_GLYPHS = ("\u25b8", "\u25be", "\u21bb", "\u25cb")
 BANNED_WORD = "\u540c\u4e8b"
 DOC_CRLF = ("README.md", "CHANGELOG.md", "HANDOFF_v3.0.44.md", "HANDOFF_v3.0.45.md", "HANDOFF_v3.0.46.md",
             "HANDOFF_v3.0.47.md", "HANDOFF_v3.0.48.md", "HANDOFF_v3.0.49.md", "HANDOFF_v3.0.50.md",
             "HANDOFF_v3.0.51.md", "HANDOFF_v3.0.52.md", "HANDOFF_v3.0.53.md", "HANDOFF_v3.0.54.md",
-            "HANDOFF_v3.0.55.md", "HANDOFF_v3.0.56.md", "HANDOFF_v3.0.57.md", "HANDOFF_v3.0.58.md",
-            "dist/使用说明.txt")
+            "HANDOFF_v3.0.55.md", "HANDOFF_v3.0.56.md", "HANDOFF_v3.0.57.md", "HANDOFF_v3.0.58.md")
 BOM_CRLF = ("tools/build_native.py", "remote_agent/pc_remote_agent.ps1")
 LF_SOURCES = (
     "app/remote_crypto.py", "app/data_backup.py", "app/secret.py", "app/audit.py", "app/state.py",
-    "app/util.py", "app/remote.py", "app/fixes.py", "app/desktop/agent.py", "app/desktop/controller.py",
+    "app/util.py", "app/remote.py", "app/fixes.py", "app/desktop/agent.py",
     "app/agent_bundle.py", "server.py", "release_meta.json", "tools/release_meta.py", "tools/release_manifest.py",
-    "tools/pack_release.py", "tools/ci.py", "tests/security_test.py", "tests/data_reliability_test.py",
+    "tools/build_common.py", "tools/build_client.py", "tools/build_release.py", "tools/ci.py",
+    "tests/security_test.py", "tests/data_reliability_test.py",
     "tests/performance_test.py", "windows_native/Operations.cs", "web/app.js",
 )
 TEXT_EXTS = (".py", ".cs", ".js", ".css", ".html", ".json", ".ps1", ".cmd", ".bat", ".iss", ".manifest",
@@ -142,7 +134,7 @@ def check_hygiene() -> list[str]:
                 compile(path.read_text(encoding="utf-8-sig", errors="replace"), str(path), "exec")
             except SyntaxError as exc:
                 errors.append(f"Python 语法错误 {path.relative_to(ROOT).as_posix()}:{exc.lineno}: {exc.msg}")
-    for rel in ("server.py", "desktop_controller.py", "desktop_agent.py"):
+    for rel in ("server.py", "desktop_agent.py"):
         try:
             compile((ROOT / rel).read_text(encoding="utf-8-sig", errors="replace"), rel, "exec")
         except SyntaxError as exc:
@@ -202,10 +194,6 @@ def _run_step(label: str, args: list[str], timeout: int = 900) -> bool:
 
 
 def _missing_prereq(test_name: str) -> str:
-    if test_name in NEEDS_DIST_GUIDE and not (ROOT / "dist" / "使用说明.txt").exists():
-        return "缺少 dist/使用说明.txt（先运行发布构建）"
-    if test_name == "webview2_test.py" and not (ROOT / "dist" / "WebView2管理端").exists():
-        return "缺少 dist/WebView2管理端（先运行 tools/build_webview2.py）"
     return ""
 
 
@@ -308,7 +296,7 @@ def run_native() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="CI 分层运行器")
     parser.add_argument("--layer", nargs="+", default=["all"],
-                        help="层：static unit backend gui versions native webview2 all（可同时指定多个）")
+                        help="层：static unit backend gui versions native all（可同时指定多个）")
     parser.add_argument("--strict", action="store_true", help="缺少 dist 产物时失败而不是跳过")
     parser.add_argument("--list", action="store_true", help="列出各层包含的测试")
     args = parser.parse_args()

@@ -1,4 +1,4 @@
-"""统一 Design Tokens 加载、对比度校验与动效偏好（原生 / WebView2 / Tk 三端共享）。
+"""统一 Design Tokens 加载、对比度校验与动效偏好（原生 / Web / Tk 客户端共享）。
 
 唯一数据源为 app/design_tokens.json：
 - foundation：圆角、间距、字号/行高/宽度上限、阴影、动效时长与缓动、图标线宽、焦点环；

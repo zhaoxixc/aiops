@@ -1,4 +1,4 @@
-"""v3.0.58 设计规范增补回归测试：统一 Design Tokens / 排版密度 / 组件统一 / 动效与减弱动态 / 流式布局稳定与统一滚动跟随。
+"""设计规范回归测试：统一 Design Tokens / 排版密度 / 组件统一 / 动效与减弱动态 / 流式布局稳定与统一滚动跟随。
 
 覆盖：
 - 单一数据源 app/design_tokens.json：foundation（圆角/间距/字号/行高/宽度/动效/图标/焦点）与四套主题语义色/阴影；
@@ -351,7 +351,7 @@ def main():
           native_badge_ok)
     banned_chars = ["\u25B8", "\u25BE", "\u21BB", "\u25CB"]
     banned_word = "\u540c\u4e8b"
-    check_files = ["app/design_tokens.json", "app/design_tokens.py", "app/desktop/theme.py", "app/desktop/controller.py",
+    check_files = ["app/design_tokens.json", "app/design_tokens.py", "app/desktop/theme.py",
                    "web/app.js", "web/index.html", "web/styles.css", "windows_native/DesignTokens.cs",
                    "windows_native/DirectCards.cs", "windows_native/NativeVisuals.cs", "windows_native/RoundedMenu.cs",
                    "windows_native/ThemedDialogs.cs", "windows_native/Operations.cs", "windows_native/SshTerminal.cs",
@@ -842,13 +842,13 @@ def main():
     ver = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
     changelog = (ROOT / "CHANGELOG.md").read_bytes()
     cl_text = changelog.decode("utf-8")
-    check("版本号保持 native 3.0.58 / app 1.48 不变（本轮按 v3.0.58 设计规范增补实施），CHANGELOG 已记录设计规范增补（CRLF、无 BOM）",
-          ver == {"native": "3.0.58", "app": "1.48"}
+    check("版本号统一为 native 27.1.1 / app 27.1.1，CHANGELOG 已记录设计规范与 v27.1.1 清理（CRLF、无 BOM）",
+          ver == {"native": "27.1.1", "app": "27.1.1"}
           and changelog[:3] != b"\xef\xbb\xbf" and b"\r\n" in changelog
           and "设计规范" in cl_text and ("Design Tokens" in cl_text or "design_tokens.json" in cl_text),
           f"ver={ver} bom={changelog[:3] == b'\xef\xbb\xbf'} crlf={b'\r\n' in changelog}")
 
-    print(f"v3.0.58 设计规范增补测试全部通过：{passed} 项检查")
+    print(f"设计规范增补测试全部通过：{passed} 项检查")
 
 
 if __name__ == "__main__":

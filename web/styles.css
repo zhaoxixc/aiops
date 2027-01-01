@@ -2149,7 +2149,7 @@ html[data-theme]:not([data-theme="default"]) .check-list.collapsed .check-item:h
 
 /* ============================================================
    v3.0.58 设计规范增补：统一 Design Tokens（唯一数据源 app/design_tokens.json）
-   三端（原生 / WebView2 / Tk）共享语义命名；旧变量保留兼容历史锚点。
+   三端（原生 / Web / Tk 客户端）共享语义命名；旧变量保留兼容历史锚点。
    ============================================================ */
 :root {
   /* foundation */

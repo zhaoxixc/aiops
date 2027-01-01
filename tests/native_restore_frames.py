@@ -17,9 +17,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-import exe_test as native
-from webview2_memory_test import memory_sample
-from webview2_test import wait_for
+import native_helpers as native
+from native_helpers import memory_sample, wait_for
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "dist" / "原生管理端"

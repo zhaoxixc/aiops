@@ -1,10 +1,10 @@
 """版本号单一来源与一致性校验。
 
 根目录 version.json 是唯一版本源：
-  {"native": "3.0.58", "app": "1.48"}
+  {"native": "27.1.1", "app": "27.1.1"}
 
 - native：原生管理端（WinForms）小版本号，构建时生成 build/NativeVersion.g.cs 与 build/native_version.iss；
-- app：Python 后端 / Tk 管理端 / 客户端 exe 版本号，构建时生成 PyInstaller 版本资源 build/version_*.txt，
+- app：Python 后端 / 远程协助客户端 exe 版本号，构建时生成 PyInstaller 版本资源 build/version_agent.txt，
   并同步 build/config_template.json 的默认 User-Agent。
 
 用法：
@@ -100,7 +100,6 @@ def write_pyinstaller_version_files() -> list[Path]:
     version = app_version()
     BUILD.mkdir(parents=True, exist_ok=True)
     targets = (
-        ("version_controller.txt", "Windows AI助手-管理端", "Windows AI助手-管理端", "Windows AI助手-管理端.exe"),
         ("version_agent.txt", "Windows AI助手-客户端", "Windows AI助手-客户端", "Windows AI助手-客户端.exe"),
     )
     written: list[Path] = []
@@ -207,16 +206,15 @@ def verify_generated() -> list[str]:
         if f'#define AppVersion "{native}"' not in iss.read_text(encoding="utf-8"):
             errors.append(f"build/native_version.iss 版本不是 {native}")
 
-    # 3) PyInstaller 版本资源
-    for name, label in (("version_controller.txt", "管理端"), ("version_agent.txt", "客户端")):
-        path = BUILD / name
-        if not path.exists():
-            errors.append(f"缺少 build/{name}（请运行 python tools/version_sync.py）")
-            continue
+    # 3) PyInstaller 版本资源（仅远程协助客户端 exe）
+    path = BUILD / "version_agent.txt"
+    if not path.exists():
+        errors.append("缺少 build/version_agent.txt（请运行 python tools/version_sync.py）")
+    else:
         text = path.read_text(encoding="utf-8")
         a, b, c, d = version_parts(app)
         if f"filevers=({a}, {b}, {c}, {d})" not in text or f"StringStruct('FileVersion', '{app}')" not in text:
-            errors.append(f"build/{name} 版本不是 {app}（{label}）")
+            errors.append(f"build/version_agent.txt 版本不是 {app}（客户端）")
 
     # 4) 配置模板默认 User-Agent
     template = BUILD / "config_template.json"

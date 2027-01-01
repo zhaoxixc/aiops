@@ -1,6 +1,6 @@
-"""v3.0.58 功能增补回归测试（不涉及版本号变更）。
+"""功能增补回归测试（后端 + Web / 原生）。
 
-覆盖五项功能（后端 + Web / Tk / 原生三端）：
+覆盖五项功能：
 1. SSH 终端上传下载：scp 进度解析、进度字段（percent/transferred/total/speed/eta/current/files_done/files_total/resumable）、
    多文件上传失败后断点续传（跳过已完成文件）、下载失败后续传、取消后可续传、release 清理暂存/临时目录、
    /api/ssh/transfer/resume 校验；
@@ -504,12 +504,10 @@ def main():
         except Exception:  # noqa: BLE001
             pass
 
-    print("== 6. 三端静态锚点（Web / Tk / 原生） ==")
+    print("== 6. 静态锚点（Web / 原生） ==")
     web_index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     web_app = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     web_css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
-    tk_ssh = (ROOT / "app" / "desktop" / "ssh_terminal.py").read_text(encoding="utf-8")
-    tk_ctrl = (ROOT / "app" / "desktop" / "controller.py").read_text(encoding="utf-8")
     nat_ssh = (ROOT / "windows_native" / "SshTerminal.cs").read_text(encoding="utf-8")
     nat_ops = (ROOT / "windows_native" / "Operations.cs").read_text(encoding="utf-8")
     nat_chat = (ROOT / "windows_native" / "Chat.cs").read_text(encoding="utf-8")
@@ -537,26 +535,6 @@ def main():
     ))
     check("Web 五功能静态锚点：SSH 进度条/取消/续传、报告格式选择、体检折叠与摘要卡、回答内联按钮与证据卡片、消息类型样式",
           not web_missing, str(web_missing))
-
-    tk_missing = missing(tk_ssh, (
-        "def _transfer_progress_text(info: dict)", "def _clear_resumable_transfer(self)",
-        "def _set_resumable_transfer(self, tid: str)", "def _resume_transfer(self)",
-        '"label": "续传上次传输"', "ssh.resume_transfer(tid)", "可右键终端选择「续传上次传输」继续",
-        '("导出", self._export_output,', '("下载", self._download_file,', '("上传", self._upload_files,',
-    )) + missing(tk_ctrl, (
-        "self.check_last: dict[str, dict] = {}", "self.check_collapsed = False",
-        "def _check_overall_text(self)", "def toggle_check_collapsed(self)", "def load_check_summary(self)",
-        'def _render_check_card(self, parent, res: dict, summary_card: dict | None = None)',
-        "def _add_evidence_card(self, shell: dict, ev: dict)", "def _render_answer_actions(self, shell: dict, actions: list)",
-        "def _handle_answer_action(self, act: dict)", "def _open_local_path(self, path: str)",
-        "def _create_quick_tool(self, name: str, target: str, kind: str = \"\")",
-        "体检摘要", "助手回答", "工具步骤", "证据卡片", "方案卡片", "查看原图",
-        "report.report_to_html(markdown=md)", "report.report_pdf_bytes(report.report_to_html(markdown=md))",
-        'filetypes=[("Markdown 文件", "*.md"), ("HTML 网页（含诊断摘要首页）", "*.html"),',
-        "check_collapsed", "checks.summarize_checks(", "checks.check_summary_card(result)",
-    ))
-    check("Tk 五功能静态锚点：SSH 进度/续传按钮、体检折叠摘要列表与摘要卡、回答动作/证据卡片/类型标签、HTML+PDF 报告导出",
-          not tk_missing, str(tk_missing))
 
     nat_missing = missing(nat_ssh, (
         "TransferProgressText(", "ResumeLastTransferAsync()", "SaveDownloadedAsync(",
@@ -595,7 +573,6 @@ def main():
         "app/ssh_terminal.py", "app/report.py", "app/answer_actions.py", "app/agent.py", "app/checks.py",
         "server.py", "tests/fake_scp.py", "tests/features5_test.py",
         "web/index.html", "web/app.js", "web/styles.css",
-        "app/desktop/controller.py", "app/desktop/ssh_terminal.py",
         "windows_native/Program.cs", "windows_native/Operations.cs", "windows_native/Dialogs.cs",
         "windows_native/Chat.cs", "windows_native/Feed.cs", "windows_native/SshTerminal.cs",
     )
@@ -625,7 +602,7 @@ def main():
           "保持 UTF-8 无 BOM + CRLF 且无禁用词与缺字字符",
           not doc_bad, str(doc_bad))
 
-    print(f"v3.0.58 功能增补测试全部通过：{passed} 项检查")
+    print(f"功能增补测试全部通过：{passed} 项检查")
 
 
 if __name__ == "__main__":
