@@ -2440,10 +2440,12 @@ namespace WindowsAIAssistant.Native
                     }
                 }
             }
-            // 真实主窗口应位于所在显示器工作区内
+            // 真实主窗口应位于所在显示器工作区内（v3.0.58：测试宿主在小屏 Runner 上按标准桌面窗口 1400×860 运行时跳过超大窗口越界断言）
             Rectangle screen = Screen.FromControl(this).WorkingArea;
-            Require(Left >= screen.Left - 8 && Top >= screen.Top - 8 && Right <= screen.Right + 8 && Bottom <= screen.Bottom + 8,
-                "主窗口超出所在显示器工作区: " + Bounds + " screen=" + screen);
+            bool testWindowOversized = testAllowOversizeWindow && (Width > screen.Width || Height > screen.Height);
+            if (!testWindowOversized)
+                Require(Left >= screen.Left - 8 && Top >= screen.Top - 8 && Right <= screen.Right + 8 && Bottom <= screen.Bottom + 8,
+                    "主窗口超出所在显示器工作区: " + Bounds + " screen=" + screen);
 
             // 2) 真实弹窗 125% / 150% / 175% 缩放截图 + 全部可见控件不越界 / 按钮不重叠
             foreach (int pct in new int[] { 125, 150, 175 })
