@@ -162,7 +162,7 @@ def create_backup(label: str = "manual") -> dict:
 
 
 def list_backups() -> dict:
-    """列出可用数据备份（最新在前）。"""
+    """列出可用数据备份（最新在前），并附带自动备份状态（auto）。"""
     with _lock:
         DATA_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         items: list[dict] = []
@@ -181,15 +181,64 @@ def list_backups() -> dict:
                               "valid": False, "created_at": "", "label": "", "files": 0,
                               "data_schema_version": 0, "modified_at": ""})
                 continue
+            entries = manifest.get("files") if isinstance(manifest.get("files"), list) else []
             items.append({
                 "name": path.name, "bytes": st.st_size, "valid": True,
                 "created_at": str(manifest.get("created_at") or ""),
                 "modified_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
                 "label": str(manifest.get("label") or ""),
-                "files": len(manifest.get("files") or []) if isinstance(manifest.get("files"), list) else 0,
+                "imported_at": str(manifest.get("imported_at") or ""),
+                "files": len(entries),
                 "data_schema_version": int(manifest.get("data_schema_version") or 0),
             })
-        return {"backups": items, "dir": "data/data_backups", "keep": BACKUP_KEEP}
+        return {"backups": items, "dir": "data/data_backups", "keep": BACKUP_KEEP, "auto": auto_status(items)}
+
+
+def auto_status(backups: list[dict] | None = None) -> dict:
+    """自动备份当前状态：开关、间隔、最近一次备份与距离下次自动备份的整小时数（用于三端展示）。"""
+    try:
+        from . import maintenance
+        policy = maintenance.get_policy()
+    except Exception:  # noqa: BLE001
+        policy = {}
+    try:
+        enabled = int(policy.get("data_backup_enabled", 1) or 0) == 1
+    except (TypeError, ValueError):
+        enabled = True
+    try:
+        hours = float(policy.get("data_backup_interval_hours", 24))
+    except (TypeError, ValueError):
+        hours = 24.0
+    latest = latest_backup_mtime()
+    last_at = ""
+    last_name = ""
+    last_label = ""
+    if backups:
+        last_name = str(backups[0].get("name") or "")
+        last_label = str(backups[0].get("label") or "")
+        last_at = str(backups[0].get("created_at") or backups[0].get("modified_at") or "")
+    elif latest > 0:
+        last_at = datetime.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M:%S")
+    next_at = ""
+    hours_remaining = None
+    due = False
+    if enabled and hours > 0:
+        if latest > 0:
+            remain_sec = latest + hours * 3600.0 - time.time()
+            due = remain_sec <= 0
+            if due:
+                hours_remaining = 0
+            else:
+                hours_remaining = int(remain_sec // 3600.0) + (1 if remain_sec % 3600.0 > 0.5 else 0)
+            next_at = datetime.fromtimestamp(latest + hours * 3600.0).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            due = True
+            hours_remaining = 0
+    return {
+        "enabled": enabled, "interval_hours": hours,
+        "last_backup_at": last_at, "last_backup_name": last_name, "last_backup_label": last_label,
+        "next_due_at": next_at, "hours_remaining": hours_remaining, "due": due,
+    }
 
 
 def resolve_backup_file(name: str) -> Path:
@@ -293,6 +342,219 @@ def restore_backup(name: str, safety_backup: bool = True) -> dict:
             "storage": storage_info,
             "audit_integrity": audit_integrity,
         }
+
+
+def _verify_zip_backup(path: Path) -> dict:
+    """校验备份 ZIP 的清单、路径安全与逐文件 SHA256（导入外部备份时使用）。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            try:
+                raw = zf.read(MANIFEST_NAME)
+            except KeyError:
+                raise ValueError("备份文件缺少清单 manifest.json") from None
+            try:
+                info = json.loads(raw.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                raise ValueError("备份清单格式错误") from None
+            if not isinstance(info, dict) or info.get("kind") != _BACKUP_KIND:
+                raise ValueError("不是有效的数据备份清单")
+            entries = info.get("files")
+            if not isinstance(entries, list) or not entries:
+                raise ValueError("备份清单缺少文件列表")
+            names = set(zf.namelist())
+            for item in entries:
+                if not isinstance(item, dict):
+                    raise ValueError("备份清单格式错误")
+                rel = str(item.get("path") or "")
+                if not _safe_rel(rel):
+                    raise ValueError("备份条目路径不安全：" + rel)
+                if rel not in names:
+                    raise ValueError("备份缺少文件：" + rel)
+                expect_sha = str(item.get("sha256") or "")
+                expect_size = int(item.get("bytes") or 0)
+                digest = hashlib.sha256()
+                size = 0
+                with zf.open(rel) as fp:
+                    for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                        size += len(chunk)
+                if size != expect_size or digest.hexdigest() != expect_sha:
+                    raise ValueError("备份文件校验失败：" + rel)
+            return info
+    except zipfile.BadZipFile:
+        raise ValueError("备份文件损坏，无法读取清单") from None
+
+
+def preview_restore(name: str) -> dict:
+    """还原前差异预览：对比备份清单与当前数据目录，返回将新增 / 将更新的文件与保持不变的文件。"""
+    with _lock:
+        path = resolve_backup_file(name)
+        try:
+            manifest = _read_manifest(path)
+        except zipfile.BadZipFile:
+            raise ValueError("备份文件损坏，无法读取清单") from None
+        entries = manifest.get("files")
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("备份清单缺少文件列表")
+        backup_map: dict[str, tuple[str, int]] = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                raise ValueError("备份清单格式错误")
+            rel = str(item.get("path") or "")
+            if not _safe_rel(rel):
+                raise ValueError("备份条目路径不安全：" + rel)
+            backup_map[rel] = (str(item.get("sha256") or ""), int(item.get("bytes") or 0))
+        current: dict[str, tuple[str, int]] = {}
+        for rel, file_path in _collect_files(DATA_DIR):
+            try:
+                current[rel] = (_sha256_file(file_path), int(file_path.stat().st_size))
+            except OSError:
+                continue
+        added: list[dict] = []
+        modified: list[dict] = []
+        unchanged = 0
+        for rel in sorted(backup_map):
+            sha, size = backup_map[rel]
+            cur = current.get(rel)
+            if cur is None:
+                added.append({"path": rel, "bytes": size})
+            elif cur[0] != sha:
+                modified.append({"path": rel, "bytes": size, "current_bytes": cur[1]})
+            else:
+                unchanged += 1
+        untouched = [{"path": rel, "bytes": current[rel][1]}
+                     for rel in sorted(current) if rel not in backup_map]
+        return {
+            "name": path.name,
+            "created_at": str(manifest.get("created_at") or ""),
+            "label": str(manifest.get("label") or ""),
+            "data_schema_version": int(manifest.get("data_schema_version") or 0),
+            "total": len(backup_map),
+            "added": added,
+            "modified": modified,
+            "unchanged": unchanged,
+            "untouched": untouched,
+            "added_count": len(added),
+            "modified_count": len(modified),
+            "untouched_count": len(untouched),
+            "pre_restore_backup": True,
+        }
+
+
+def export_backup(name: str, target: str) -> dict:
+    """把指定备份复制导出到用户选择的绝对路径（如 U 盘 / 其他目录）。"""
+    with _lock:
+        src = resolve_backup_file(name)
+        raw_target = str(target or "").strip()
+        if not raw_target:
+            raise ValueError("请选择导出位置")
+        dest = Path(raw_target).expanduser()
+        if not dest.is_absolute():
+            raise ValueError("导出位置必须是绝对路径")
+        try:
+            if dest.resolve() == src.resolve():
+                raise ValueError("导出位置不能与备份源文件相同")
+        except OSError:
+            pass
+        if dest.exists() and dest.is_dir():
+            raise ValueError("导出位置必须是文件路径，不能是目录")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + f".{os.getpid()}.export.tmp")
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dest)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        return {"name": src.name, "target": str(dest), "bytes": dest.stat().st_size,
+                "sha256": _sha256_file(dest)}
+
+
+IMPORT_MAX_BYTES = 512 * 1024 * 1024
+
+
+def import_backup(source: str, label: str = "import") -> dict:
+    """校验并导入外部数据备份 ZIP 到 data/data_backups（导入后标签记为 import，可继续还原）。"""
+    raw = str(source or "").strip()
+    if not raw:
+        raise ValueError("请选择要导入的数据备份 ZIP 文件")
+    src = Path(raw).expanduser()
+    if not src.is_file():
+        raise FileNotFoundError("要导入的备份文件不存在")
+    try:
+        if src.stat().st_size > IMPORT_MAX_BYTES:
+            raise ValueError("备份文件过大（上限 512 MB）")
+        if src.resolve().parent == DATA_BACKUP_DIR.resolve() and _NAME_RE.match(src.name):
+            raise ValueError("该文件已在数据备份目录中，无需重复导入")
+    except OSError:
+        pass
+    manifest = _verify_zip_backup(src)
+    slug = _sanitize_label(label or "import")
+    with _lock:
+        DATA_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        name = f"data-backup-{stamp}-{slug}.zip"
+        target = DATA_BACKUP_DIR / name
+        tmp = DATA_BACKUP_DIR / (name + ".tmp")
+        try:
+            with zipfile.ZipFile(src) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
+                for info in zin.infolist():
+                    if info.filename == MANIFEST_NAME:
+                        continue
+                    zout.writestr(info.filename, zin.read(info.filename))
+                imported = dict(manifest)
+                imported["label"] = slug
+                imported["imported_at"] = now_str()
+                imported["imported_from"] = src.name
+                zout.writestr(MANIFEST_NAME, json.dumps(imported, ensure_ascii=False, indent=2))
+            os.replace(tmp, target)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        _prune_locked()
+        st = target.stat()
+        entries = manifest.get("files") if isinstance(manifest.get("files"), list) else []
+        return {
+            "name": name, "bytes": st.st_size, "files": len(entries), "label": slug,
+            "created_at": str(manifest.get("created_at") or ""), "imported_at": imported["imported_at"],
+            "imported_from": src.name, "data_schema_version": int(manifest.get("data_schema_version") or 0),
+            "sha256": _sha256_file(target), "imported": True,
+        }
+
+
+def import_uploaded_backup(filename: str, data: bytes, label: str = "import") -> dict:
+    """导入浏览器上传的备份字节流（Web 端「导入备份」使用；先落临时文件再走 import_backup 校验）。"""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError("上传的备份文件为空")
+    if len(data) > IMPORT_MAX_BYTES:
+        raise ValueError("备份文件过大（上限 512 MB）")
+    suffix = ".zip" if str(filename or "").lower().endswith(".zip") else ".upload.zip"
+    fd, temp_name = tempfile.mkstemp(prefix="itexe_import_", suffix=suffix)
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        temp_path.write_bytes(bytes(data))
+        return import_backup(str(temp_path), label=label)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def delete_backup(name: str) -> dict:
+    """删除指定的数据备份文件（仅限 data/data_backups 下的合法备份文件名）。"""
+    with _lock:
+        path = resolve_backup_file(name)
+        size = int(path.stat().st_size)
+        path.unlink()
+        return {"deleted": path.name, "bytes": size}
 
 
 def latest_backup_mtime() -> float:

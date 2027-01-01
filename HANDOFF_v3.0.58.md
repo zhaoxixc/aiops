@@ -148,3 +148,38 @@
 - 修复：改为 `Stack(24, 6, -100, 6, 40, 8, 34, 6, 22, 6, 40)`，备份列表拉伸、说明 40px 两行、自动备份行 34px、结果 22px、操作按钮 40px（按钮高 36 完整显示，底部留白 16px）。
 - 回归：`RegressionDialogs.cs` 新增数据备份弹窗端到端断言（按钮高度 34~40 / 不越界 / 父容器不裁切 / 同一行 / 底部留白 ≤ 24 / 列表高度 ≥ 160），输出 `data-backups.png`；`tests/visual_baselines/` 新增 `data-backups.png`（6 张基线），`tools/visual_regression.py compare` 6 张全部通过；`tests/v3058_optimize_test.py` 更新为 63 项通过；`dialogs` / `functional` 原生回归通过。
 - 产物：重建原生管理端与 `dist\Windows AI助手-Setup-3.0.58.exe`（28,944,270 字节），刷新 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`；版本号保持原生 v3.0.58 / 桌面版 v1.48。
+
+---
+
+## 弹窗自适应布局 / 数据备份增强 / 视觉精细度（第 1、2、13 项，v3.0.58 未升版本）
+
+版本号保持原生 v3.0.58 / 桌面版 v1.48（未升版本、未改动历史安装包与 `dist\data\`），在既有基础上推进第 1、2、13 项：
+
+### 1. 弹窗布局自适应 + 全量视觉回归
+
+- `windows_native/ThemedDialogs.cs`：新增 `RequiredDialogRowHeight(Control c, int width)` 测量按钮 / 输入 / 标签 / 列表 / 流式容器 / 网格 / 卡片 / 自绘控件的行高需求（多行百分比网格按最高一行而非逐行累加，避免卡片网格被放大）；新增 `AutoFitDialog(Form dialog)`，在 `SurfaceDialog.Load` 时修正过小的固定行高，并在无百分比拉伸行时把弹窗收紧到内容所需高度（限制在所在显示器工作区内）；`InputShell` 增加 `frame.Layout += layout` 并在缩放探针中逐个控件 `PerformLayout()`，修复 175% 真实缩放下输入框只缩放子控件宽度而未随壳宽收敛导致的横向溢出。
+- `windows_native/RegressionDialogs.cs`：新增 `RequireDialogLayoutHealth(Form f, string label)` 并在 `ClosePopup` 中调用——所有弹窗回归统一校验可见控件位于父容器 / 客户区内、按钮尺寸 ≥ 30×40、同容器按钮不重叠、底部按钮距底边 2–38px；`WaitDialog` 等待窗口 `Opacity >= 0.999`（淡入 180ms 完成）后再验证 / 截图，消除半透明中间帧导致的截图抖动。
+- `VisualScaleProbe`：多显示器工作区适配扩展至 100% / 125% / 150% / 175%；维护弹窗真实缩放 125% / 150% / 175% 截图（`visual-scale/maintenance-*.png`）并新增四主题（default / night / eye / ink）× 100% / 125% / 150% 矩阵（`visual-scale/theme-<theme>-<pct>.png`），每张都由 `ClosePopup` 执行统一布局健康断言。
+- `tools/visual_regression.py`：新增 `parse_mask`（像素或百分比坐标）、`compare_images(..., masks=)`、`compare_dirs(..., masks=)`、CLI `--mask REL=x,y,w,h`（可重复，REL 为相对路径或 `*`），并自动读取基线目录 `masks.json`；掩码区域不计入差异统计并记录 `masked_pixels` / `masks`。
+- `tests/visual_baselines/`：收录 dialogs 回归全部 66 张稳定截图（含主题矩阵与 175% 缩放），`masks.json` 屏蔽 `data-backups.png` 的备份名称 / 时间戳列表区域与自动备份「下次约 N 小时后」状态行；连续两次运行 dialogs 回归 66 张逐像素一致。
+
+### 2. 数据备份与还原增强
+
+- 后端 `app/data_backup.py`：`list_backups()` 增加 `auto` 状态；新增 `auto_status()`、`preview_restore()`、`export_backup()`、`_verify_zip_backup()`、`import_backup()`、`import_uploaded_backup()`、`delete_backup()`；`IMPORT_MAX_BYTES = 512 MB`；导入备份落盘为 `data-backup-<stamp>-import.zip` 并在清单记录 `imported_at` / `imported_from`。
+- `server.py`：新增 `POST /api/data/restore/preview`、`POST /api/data/backups/export`、`POST /api/data/backup/import`、`POST /api/data/backup/upload`（Base64，上限 20 MB）、`POST /api/data/backups/delete`；`serve_forever` 前启动后台周期维护线程（默认 300s，`ITEXE_MAINTENANCE_TICK_SEC` 可调）执行 `maintenance.run_due_tasks()`。
+- `app/maintenance.py`：抽取 `run_due_tasks()`（数据自动备份 + 审计锚点导出，幂等），`startup_cleanup` 与后台线程共用。
+- 原生 `windows_native/BackupViews.cs` + `Dialogs.cs`：`DataBackupList`（名称 / 元信息 + 标签胶囊与校验失败胶囊 + 选中条 + 悬停，`Compact` 行高 44）/ `DataBackupPanel`（空状态插画 + 引导文案）；`OpenDataBackups` 新增搜索框、筛选下拉（全部 / 手动 / 自动 / 导入 / 还原前 / 校验失败）、差异预览确认、导出所选（SaveFileDialog）、导入备份（OpenFileDialog）、删除所选（二次确认）、自动备份状态行；`Stack(24, 6, 34, 6, -100, 6, 56, 8, 34, 6, 22, 6, 40, 6, 40)`。
+- Tk `app/desktop/controller.py`：`open_data_backups_dialog` 新增搜索框 + 筛选下拉、自动备份状态行 `auto_status_text`、差异预览确认、导出 / 导入 / 删除、`760×640`。
+- Web `web/index.html` / `app.js` / `styles.css`：`dataBackupAutoInfo`、`dataBackupSearch`、`dataBackupFilter`、`btnDataBackupExport` / `btnDataBackupImport` / `btnDataBackupDelete` / `dataBackupFile`；`visibleDataBackups` 过滤、`status-chip` 胶囊、`empty-glyph` 空状态、还原前 `/api/data/restore/preview` 差异确认、导出走浏览器下载、上传导入 `/api/data/backup/upload`、删除二次确认、`toastOk` / `toastErr` 统一提示。
+
+### 13. 视觉精细度
+
+- 密度：`app/design_tokens.json` foundation 新增 `density`（comfortable / compact），`app/design_tokens.py` 新增 `DENSITY` / `normalize_density` / `density_metrics`；Tk `theme.py` 新增 `UI_DENSITY` / `density_metrics`；原生 `DesignTokens.cs` 新增 `DensityComfortableControl/Row`、`DensityCompactControl/Row` 与 `DataBackupList.Compact`；Web 主题菜单新增「界面密度」舒适 / 紧凑切换（`html[data-density]`、`itexe_density`、`ui-state.prefs.density`）与紧凑样式。
+- 统一轻提示与状态胶囊：原生新增 `windows_native/Toast.cs` 的 `AppToast`（info / success / error 语义色 + `Motion.FadeIn` + 自动关闭，`OpenDataBackups` 创建 / 还原 / 删除 / 导出 / 导入 / 保存策略成功与失败均调用）；Tk `show_toast(..., kind)` 增加语义边框色；Web `toast(msg, ms, kind)` 支持 `data-kind` 语义色并新增 `toastOk` / `toastErr`；备份列表使用标签 / 校验失败状态胶囊，空状态使用插画引导。
+- 主题截图走查修复：运行数据维护弹窗说明条原先硬编码浅绿底 / 浅绿边（`Color.FromArgb(241, 248, 243)` / `(214, 232, 221)`），黑夜主题矩阵截图暴露出浅色文字配浅绿底对比度不足；改用语义 token `Theme.SuccessBg` / `Theme.SuccessBorder` 与 `Theme.TextSecondary` 后四主题均清晰可读（已更新维护弹窗与主题矩阵基线）。
+- DPI 走查：`VisualScaleProbe` 覆盖 125% / 150% / 175% 缩放与四主题矩阵；`tests/design_system_test.py` 中 Web 滚动跟随 rAF 等待改为轮询，消除低负载下的偶发误报。
+
+### 回归与产物
+
+- `tests/v3058_optimize_test.py` 72 项通过；`tests/data_reliability_test.py` 78 项通过；`tests/design_system_test.py` 38 项通过；`tests/security_test.py` 57 项通过；`tools/ci.py --layer static unit backend versions` 通过；原生 `dialogs` / `functional` 回归通过；连续两次 dialogs 回归 66 张截图一致，`tools/visual_regression.py compare` 66 张全部通过。
+- 已重建全部产物：`dist\Windows AI助手-管理端.exe`（16,614,402 字节）、`dist\Windows AI助手-客户端.exe`（15,009,476 字节）、`dist\Windows AI助手-Setup-3.0.58.exe`（28,965,766 字节）、`dist\Windows AI助手-Setup-2.0.2.exe`（30,772,785 字节）、`dist\Windows AI助手-v1.48-免安装版.zip`（31,317,040 字节）、`dist\Windows AI助手-v1.48-快速启动版.zip`（47,064,817 字节）；同步重建 `dist\原生管理端\`（管理端 734,720 字节、使用说明 106,906 字节）、`dist\WebView2管理端\`（50,176 字节）并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`；安装器 default / from-native / upgrade 与正式 **Setup-3.0.58.exe** 场景全部 PASS（保留历史数据、启动与卸载均通过），临时产物 `dist\Windows AI助手-Setup-Native-Test.exe`、`dist\原生管理端\管理端回归测试.exe` 与根目录 `*.spec` 已清理；版本号保持原生 v3.0.58 / 桌面版 v1.48。

@@ -26,6 +26,7 @@ UI_MEASURE = _dt.MEASURE
 UI_MOTION = _dt.MOTION
 UI_ICON = _dt.ICON
 UI_FOCUS = _dt.FOCUS
+UI_DENSITY = _dt.DENSITY
 
 
 def ui_token(name: str, palette: dict | None = None) -> str:
@@ -35,6 +36,11 @@ def ui_token(name: str, palette: dict | None = None) -> str:
 
 def motion_ms(kind: str = "base") -> int:
     return _dt.motion_ms(kind)
+
+
+def density_metrics(name: str = "comfortable") -> dict:
+    """界面密度尺寸（舒适 / 紧凑），与 Design Tokens foundation.density 对齐。"""
+    return _dt.density_metrics(name)
 
 
 def motion_enabled() -> bool:
@@ -1790,8 +1796,8 @@ def bind_mousewheel(root: tk.Misc):
 
 
 # ---------------------------------------------------------------- 轻提示
-def show_toast(root: tk.Misc, msg: str, ms: int = 2800):
-    """在窗口底部居中显示一条自动消失的深色轻提示。"""
+def show_toast(root: tk.Misc, msg: str, ms: int = 2800, kind: str = "info"):
+    """在窗口底部居中显示一条自动消失的轻提示（v3.0.58 第 13 项：kind=info/success/error 统一语义边框色）。"""
     try:
         prev = getattr(root, "_itexe_toast", None)
         if prev is not None:
@@ -1805,11 +1811,17 @@ def show_toast(root: tk.Misc, msg: str, ms: int = 2800):
             win.attributes("-topmost", True)
         except Exception:  # noqa: BLE001
             pass
-        outer = tk.Frame(win, bg=C["dark"], padx=1, pady=1)
+        accent = C["dark"]
+        if kind == "success":
+            accent = C.get("green_text") or C["dark"]
+        elif kind == "error":
+            accent = C.get("red_text") or C["dark"]
+        outer = tk.Frame(win, bg=accent, padx=2, pady=2)
         outer.pack()
         lbl = tk.Label(outer, text=str(msg), bg=C["dark"], fg="#ffffff", font=F(9),
                        padx=18, pady=10, wraplength=600, justify="left")
         lbl.pack()
+        win._itexe_toast_kind = kind
         win.update_idletasks()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
         try:

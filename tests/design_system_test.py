@@ -769,12 +769,17 @@ def main():
               api.scrollFollowStick(host, true, 24);
               return { max: host.scrollHeight - host.clientHeight };
             }""", helper_src)
-            page.wait_for_timeout(100)
-            step1 = page.evaluate("""() => {
-              const { api, host } = window.__dsScroll;
-              return { top: host.scrollTop, max: host.scrollHeight - host.clientHeight, pinned: api.scrollFollowPinned(host),
-                       gapAtBottom: api.scrollGap(host), at10: api.scrollAtBottom(host, 24) };
-            }""")
+            # 等首次 rAF 跟随贴底（低负载 / 页面节流时 rAF 可能晚于 100ms 触发，改为轮询等待避免偶发误报）
+            step1 = None
+            for _wait in range(20):
+                page.wait_for_timeout(100)
+                step1 = page.evaluate("""() => {
+                  const { api, host } = window.__dsScroll;
+                  return { top: host.scrollTop, max: host.scrollHeight - host.clientHeight, pinned: api.scrollFollowPinned(host),
+                           gapAtBottom: api.scrollGap(host), at10: api.scrollAtBottom(host, 24) };
+                }""")
+                if step1["top"] == step1["max"]:
+                    break
             step2 = page.evaluate("""() => {
               const { api, host, inner } = window.__dsScroll;
               const before = host.scrollTop;

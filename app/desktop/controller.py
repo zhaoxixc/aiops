@@ -4671,9 +4671,9 @@ class ControllerApp:
         refresh_stats()
         return dlg
 
-    # ============================================================ 数据备份与还原（v3.0.58 第 3 项）
+    # ============================================================ 数据备份与还原（v3.0.58 第 3 项 / 增强）
     def open_data_backups_dialog(self):
-        """数据备份与还原弹窗：备份列表 / 立即备份 / 校验并还原（二次确认）/ 自动备份间隔设置。"""
+        """数据备份与还原弹窗：搜索筛选 / 差异预览还原 / 导出 / 导入 / 删除 / 自动备份状态与设置。"""
         cur = getattr(self, "_backup_dialog", None)
         if cur is not None:
             try:
@@ -4690,14 +4690,14 @@ class ControllerApp:
         dlg.configure(bg=C["panel"])
         dlg.transient(self.root)
         dlg.resizable(False, False)
-        center_window(dlg, 720, 580, self.root)
+        center_window(dlg, 760, 640, self.root)
         body = tk.Frame(dlg, bg=C["panel"])
         body.pack(fill="both", expand=True, padx=18, pady=14)
         tk.Label(body, text="数据备份与还原", bg=C["panel"], fg=C["text"], font=F(12.5, "bold")).pack(anchor="w")
         tk.Label(body, text="对 data 目录做 ZIP 备份（清单 + 逐文件 SHA256）；备份含配置文件、操作记录、对话历史、笔记、"
                             "设备历史、审计锚点、数据库索引与审计链密钥，不含日志 / 截图 / 缓存。\n"
-                            "还原前自动创建 pre-restore 安全备份，还原后重建数据库索引并校验审计链。",
-                 bg=C["panel"], fg=C["muted"], font=F(8.5), justify="left", wraplength=670).pack(anchor="w", pady=(3, 8))
+                            "还原前先预览差异并自动创建 pre-restore 安全备份，还原后重建数据库索引并校验审计链。",
+                 bg=C["panel"], fg=C["muted"], font=F(8.5), justify="left", wraplength=700).pack(anchor="w", pady=(3, 8))
 
         policy = {}
         try:
@@ -4705,9 +4705,9 @@ class ControllerApp:
         except Exception:  # noqa: BLE001
             policy = dict(maintenance.POLICY_DEFAULTS)
         opt_row = tk.Frame(body, bg=C["panel"])
-        opt_row.pack(fill="x", pady=(0, 6))
+        opt_row.pack(fill="x", pady=(0, 2))
         auto_var = tk.BooleanVar(value=int(policy.get("data_backup_enabled", 1) or 0) == 1)
-        tk.Checkbutton(opt_row, text="启用自动备份（启动时按间隔执行）", variable=auto_var, bg=C["panel"],
+        tk.Checkbutton(opt_row, text="启用自动备份（后台按间隔执行）", variable=auto_var, bg=C["panel"],
                        fg=C["text2"], activebackground=C["panel"], selectcolor="#ffffff", font=F(8.6),
                        highlightthickness=0, bd=0).pack(side="left")
         tk.Label(opt_row, text="间隔（小时）", bg=C["panel"], fg=C["text2"], font=F(8.6)).pack(side="left", padx=(14, 4))
@@ -4719,8 +4719,24 @@ class ControllerApp:
                    hover_bg=C["hover"], border=C["border_strong"], font=F(8.8), padx=10, pady=4,
                    radius=8).pack(side="right")
 
+        auto_lbl = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=F(8.5), anchor="w", justify="left")
+        auto_lbl.pack(fill="x", pady=(2, 6))
+
+        search_row = tk.Frame(body, bg=C["panel"])
+        search_row.pack(fill="x", pady=(0, 6))
+        search_var = tk.StringVar(value="")
+        search_ent = tk.Entry(search_row, textvariable=search_var, bg="#ffffff", fg=C["text"], relief="flat",
+                              highlightthickness=1, highlightbackground=C["border"], highlightcolor=C["blue"],
+                              font=F(9.2))
+        search_ent.pack(side="left", fill="x", expand=True, ipady=3)
+        tk.Label(search_row, text="筛选", bg=C["panel"], fg=C["text2"], font=F(8.6)).pack(side="left", padx=(10, 4))
+        filter_var = tk.StringVar(value="全部备份")
+        filter_box = ttk.Combobox(search_row, textvariable=filter_var, state="readonly", width=11, font=F(9.0),
+                                  values=("全部备份", "手动备份", "自动备份", "导入备份", "还原前备份", "校验失败"))
+        filter_box.pack(side="left")
+
         result_lbl = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=F(8.6), anchor="w",
-                              justify="left", wraplength=660)
+                              justify="left", wraplength=700)
         list_box = tk.Frame(body, bg="#ffffff", highlightbackground=C["border"], highlightthickness=1)
         list_box.pack(fill="both", expand=True, pady=(2, 8))
         list_wrap = tk.Frame(list_box, bg="#ffffff")
@@ -4732,43 +4748,101 @@ class ControllerApp:
         listbox.configure(yscrollcommand=ysb.set)
         listbox.pack(side="left", fill="both", expand=True)
         ysb.pack(side="right", fill="y")
-        state_data = {"items": [], "busy": False, "keep": int(data_backup.BACKUP_KEEP)}
+        state_data = {"items": [], "visible": [], "busy": False, "keep": int(data_backup.BACKUP_KEEP), "auto": {}}
 
         def set_result(text: str, color: str = None):
             result_lbl.configure(text=text, fg=color or C["muted"])
 
+        def label_chip(label: str) -> str:
+            raw = str(label or "").strip().lower()
+            if raw == "manual":
+                return "手动"
+            if raw == "auto":
+                return "自动"
+            if raw == "import":
+                return "导入"
+            if raw == "pre-restore":
+                return "还原前"
+            return raw[:12]
+
+        def auto_status_text(auto) -> str:
+            auto = auto if isinstance(auto, dict) else {}
+            if not auto:
+                return ""
+            try:
+                hours = float(auto.get("interval_hours", 24) or 0)
+            except (TypeError, ValueError):
+                hours = 24.0
+            if hours <= 0:
+                return "自动备份：已关闭（间隔为 0）"
+            if not auto.get("enabled", True):
+                return "自动备份：已关闭"
+            hours_text = str(int(hours)) if abs(hours - int(hours)) < 0.001 else f"{hours:g}"
+            remain = int(auto.get("hours_remaining", 0) or 0)
+            when = "即将执行" if remain <= 0 else f"下次约 {remain} 小时后"
+            last = str(auto.get("last_backup_at") or "")
+            return f"自动备份：已开启 · 每 {hours_text} 小时（{when}" + (f" · 上次 {last}" if last else "") + "）"
+
+        def update_auto_label():
+            text_auto = auto_status_text(state_data.get("auto"))
+            auto_lbl.configure(text=text_auto or "自动备份：读取中…")
+
         def render_list(select_name: str = ""):
             items = state_data["items"]
-            listbox.delete(0, "end")
+            keyword = str(search_var.get() or "").strip().lower()
+            kind = str(filter_var.get() or "全部备份")
+            visible = []
             for b in items:
+                label = str(b.get("label") or "").lower()
+                if kind == "手动备份" and label != "manual":
+                    continue
+                if kind == "自动备份" and label != "auto":
+                    continue
+                if kind == "导入备份" and label != "import":
+                    continue
+                if kind == "还原前备份" and label != "pre-restore":
+                    continue
+                if kind == "校验失败" and b.get("valid") is not False:
+                    continue
+                if keyword:
+                    hay = " ".join(str(b.get(k) or "") for k in ("name", "label", "created_at", "modified_at")).lower()
+                    if keyword not in hay:
+                        continue
+                visible.append(b)
+            state_data["visible"] = visible
+            listbox.delete(0, "end")
+            for b in visible:
                 parts = [str(b.get("name") or "")]
                 if b.get("created_at"):
                     parts.append(f"创建 {b.get('created_at')}")
                 parts.append(f"{b.get('files', 0)} 个文件")
                 parts.append(self._fmt_bytes(b.get("bytes")))
-                if b.get("label"):
-                    parts.append(f"标签 {b.get('label')}")
+                chip = label_chip(b.get("label"))
+                if chip:
+                    parts.append(f"标签 {chip}")
                 if b.get("valid") is False:
                     parts.append("清单校验失败")
                 listbox.insert("end", "  ·  ".join(parts))
-            if items:
+            if visible:
                 idx = 0
                 if select_name:
-                    for i, b in enumerate(items):
+                    for i, b in enumerate(visible):
                         if str(b.get("name") or "") == select_name:
                             idx = i
                             break
                 listbox.selection_set(idx)
                 listbox.see(idx)
-            set_result(f"共 {len(items)} 份数据备份（保留最近 {state_data['keep']} 份，目录：data/data_backups）")
+            shown = f"（当前显示 {len(visible)} 份）" if len(visible) != len(items) else ""
+            set_result(f"共 {len(items)} 份数据备份{shown}（保留最近 {state_data['keep']} 份，目录：data/data_backups）")
+            update_auto_label()
 
         def selected_item():
             sel = listbox.curselection()
             if not sel:
                 return None
             idx = int(sel[0])
-            items = state_data["items"]
-            return items[idx] if 0 <= idx < len(items) else None
+            visible = state_data["visible"]
+            return visible[idx] if 0 <= idx < len(visible) else None
 
         def refresh_list(select_name: str = "", announce: bool = False):
             def work():
@@ -4779,6 +4853,7 @@ class ControllerApp:
                 data = data if isinstance(data, dict) else {}
                 state_data["items"] = list(data.get("backups") or [])
                 state_data["keep"] = int(data.get("keep") or data_backup.BACKUP_KEEP)
+                state_data["auto"] = dict(data.get("auto") or {})
                 render_list(select_name)
                 if announce:
                     set_result(f"已刷新数据备份列表：共 {len(state_data['items'])} 份", C["muted"])
@@ -4808,20 +4883,7 @@ class ControllerApp:
                     set_result(f"创建数据备份失败：{exc}", C["red_text"])
             self._run_async(work, done, err)
 
-        def restore_backup():
-            if state_data["busy"]:
-                return
-            item = selected_item()
-            if not item:
-                set_result("请先在列表中选择要还原的数据备份", C["red_text"])
-                return
-            name = str(item.get("name") or "")
-            msg = (f"将使用数据备份「{name}」（创建时间 {item.get('created_at') or '-'}，{item.get('files', 0)} 个文件）"
-                   "还原当前数据目录。\n\n还原会覆盖同名配置文件、操作记录、对话历史、笔记、数据库索引等；"
-                   "还原前会自动创建一份 pre-restore 安全备份。\n是否确认还原？")
-            if not self._confirm("还原数据备份", msg):
-                set_result("已取消还原", C["muted"])
-                return
+        def do_restore(name: str):
             state_data["busy"] = True
             set_result("正在校验并还原数据备份…", C["muted"])
             def work():
@@ -4848,6 +4910,128 @@ class ControllerApp:
                     set_result(f"还原数据备份失败：{exc}", C["red_text"])
             self._run_async(work, done, err)
 
+        def restore_backup():
+            if state_data["busy"]:
+                return
+            item = selected_item()
+            if not item:
+                set_result("请先在列表中选择要还原的数据备份", C["red_text"])
+                return
+            if item.get("valid") is False:
+                set_result("所选备份清单校验失败，无法还原", C["red_text"])
+                return
+            name = str(item.get("name") or "")
+            state_data["busy"] = True
+            set_result("正在分析还原差异…", C["muted"])
+            def preview_work():
+                return data_backup.preview_restore(name)
+            def preview_done(pv):
+                if not dlg.winfo_exists():
+                    return
+                state_data["busy"] = False
+                pv = pv if isinstance(pv, dict) else {}
+                lines = [f"  · 更新 {x.get('path')}" for x in (pv.get("modified") or [])[:5] if isinstance(x, dict)]
+                lines += [f"  · 新增 {x.get('path')}" for x in (pv.get("added") or [])[:5] if isinstance(x, dict)]
+                msg = (f"将使用数据备份「{name}」（创建时间 {item.get('created_at') or '-'}，{item.get('files', 0)} 个文件）"
+                       f"还原当前数据目录。\n\n差异预览：将更新 {pv.get('modified_count', 0)} 个文件、新增 {pv.get('added_count', 0)} 个文件、"
+                       f"保持不变 {pv.get('unchanged', 0)} 个；当前另有 {pv.get('untouched_count', 0)} 个不在备份中的文件不会被删除。\n")
+                if lines:
+                    msg += "\n" + "\n".join(lines) + "\n"
+                msg += "\n还原前会自动创建一份 pre-restore 安全备份；是否确认还原？"
+                if not self._confirm("还原数据备份", msg):
+                    set_result("已取消还原", C["muted"])
+                    return
+                do_restore(name)
+            def preview_err(exc):
+                if dlg.winfo_exists():
+                    state_data["busy"] = False
+                    set_result(f"读取还原差异失败：{exc}", C["red_text"])
+            self._run_async(preview_work, preview_done, preview_err)
+
+        def export_backup():
+            if state_data["busy"]:
+                return
+            item = selected_item()
+            if not item:
+                set_result("请先在列表中选择要导出的数据备份", C["red_text"])
+                return
+            name = str(item.get("name") or "")
+            target = filedialog.asksaveasfilename(parent=dlg, title="导出数据备份", initialfile=name,
+                                                   defaultextension=".zip",
+                                                   filetypes=[("数据备份 ZIP", "*.zip"), ("所有文件", "*.*")])
+            if not target:
+                return
+            state_data["busy"] = True
+            set_result("正在导出数据备份…", C["muted"])
+            def work():
+                return data_backup.export_backup(name, target)
+            def done(info):
+                if not dlg.winfo_exists():
+                    return
+                state_data["busy"] = False
+                info = info if isinstance(info, dict) else {}
+                set_result(f"已导出数据备份到：{info.get('target') or target}（{self._fmt_bytes(info.get('bytes'))}）",
+                           C["green_text"])
+            def err(exc):
+                if dlg.winfo_exists():
+                    state_data["busy"] = False
+                    set_result(f"导出数据备份失败：{exc}", C["red_text"])
+            self._run_async(work, done, err)
+
+        def import_backup():
+            if state_data["busy"]:
+                return
+            source = filedialog.askopenfilename(parent=dlg, title="导入数据备份",
+                                                filetypes=[("数据备份 ZIP", "*.zip"), ("所有文件", "*.*")])
+            if not source:
+                return
+            state_data["busy"] = True
+            set_result("正在校验并导入数据备份…", C["muted"])
+            def work():
+                return data_backup.import_backup(source, label="import")
+            def done(info):
+                if not dlg.winfo_exists():
+                    return
+                state_data["busy"] = False
+                info = info if isinstance(info, dict) else {}
+                set_result(f"已导入数据备份：{info.get('name', '')}（{info.get('files', 0)} 个文件，"
+                           f"{self._fmt_bytes(info.get('bytes'))}）", C["green_text"])
+                refresh_list(str(info.get("name") or ""))
+            def err(exc):
+                if dlg.winfo_exists():
+                    state_data["busy"] = False
+                    set_result(f"导入数据备份失败：{exc}", C["red_text"])
+            self._run_async(work, done, err)
+
+        def delete_backup():
+            if state_data["busy"]:
+                return
+            item = selected_item()
+            if not item:
+                set_result("请先在列表中选择要删除的数据备份", C["red_text"])
+                return
+            name = str(item.get("name") or "")
+            msg = (f"将永久删除数据备份「{name}」（{item.get('files', 0)} 个文件，{self._fmt_bytes(item.get('bytes'))}）。\n\n"
+                   "删除后无法恢复；如需保留请先使用「导出所选…」保存到其他位置。\n是否确认删除？")
+            if not self._confirm("删除数据备份", msg):
+                set_result("已取消删除", C["muted"])
+                return
+            state_data["busy"] = True
+            set_result("正在删除数据备份…", C["muted"])
+            def work():
+                return data_backup.delete_backup(name)
+            def done(_info):
+                if not dlg.winfo_exists():
+                    return
+                state_data["busy"] = False
+                set_result(f"已删除数据备份：{name}", C["green_text"])
+                refresh_list()
+            def err(exc):
+                if dlg.winfo_exists():
+                    state_data["busy"] = False
+                    set_result(f"删除数据备份失败：{exc}", C["red_text"])
+            self._run_async(work, done, err)
+
         def save_auto():
             try:
                 hours = max(0, min(720, int(str(interval_ent.get()).strip())))
@@ -4866,6 +5050,7 @@ class ControllerApp:
             interval_ent.insert(0, str(saved.get("data_backup_interval_hours", hours)))
             set_result("自动备份设置已保存：" + (f"每 {saved.get('data_backup_interval_hours', hours)} 小时自动备份一次"
                                              if auto_var.get() else "已关闭自动备份"), C["green_text"])
+            refresh_list()
 
         def close_dlg():
             if getattr(self, "_backup_dialog", None) is dlg:
@@ -4875,18 +5060,26 @@ class ControllerApp:
             except Exception:  # noqa: BLE001
                 pass
 
+        search_var.trace_add("write", lambda *_args: render_list())
+        filter_box.bind("<<ComboboxSelected>>", lambda _e: render_list())
         result_lbl.pack(fill="x", pady=(0, 4))
         foot = tk.Frame(body, bg=C["panel"])
         foot.pack(fill="x", pady=(4, 0))
         PillButton(foot, "立即备份", command=create_backup, bg=C["dark"], fg="#ffffff", hover_bg=C["dark_hover"],
-                   font=F(9.0, "bold"), padx=14, pady=6, radius=10).pack(side="left")
+                   font=F(9.0, "bold"), padx=12, pady=6, radius=10).pack(side="left")
         PillButton(foot, "还原所选", command=restore_backup, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
-                   border=C["border_strong"], font=F(9.0), padx=14, pady=6, radius=10).pack(side="left", padx=(8, 0))
-        PillButton(foot, "刷新", command=lambda: refresh_list("", announce=True), bg="#ffffff", fg=C["text2"],
-                   hover_bg=C["hover"], border=C["border_strong"], font=F(9.0), padx=14, pady=6,
-                   radius=10).pack(side="left", padx=(8, 0))
+                   border=C["border_strong"], font=F(9.0), padx=10, pady=6, radius=10).pack(side="left", padx=(6, 0))
+        PillButton(foot, "导出所选…", command=export_backup, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
+                   border=C["border_strong"], font=F(9.0), padx=10, pady=6, radius=10).pack(side="left", padx=(6, 0))
+        PillButton(foot, "导入备份…", command=import_backup, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
+                   border=C["border_strong"], font=F(9.0), padx=10, pady=6, radius=10).pack(side="left", padx=(6, 0))
+        PillButton(foot, "删除所选", command=delete_backup, bg="#ffffff", fg=C["red_text"], hover_bg=C["hover"],
+                   border=C["border_strong"], font=F(9.0), padx=10, pady=6, radius=10).pack(side="left", padx=(6, 0))
         PillButton(foot, "关闭", command=close_dlg, bg="#ffffff", fg=C["text2"], hover_bg=C["hover"],
-                   border=C["border_strong"], font=F(9.0), padx=16, pady=6, radius=10).pack(side="right")
+                   border=C["border_strong"], font=F(9.0), padx=14, pady=6, radius=10).pack(side="right")
+        PillButton(foot, "刷新", command=lambda: refresh_list("", announce=True), bg="#ffffff", fg=C["text2"],
+                   hover_bg=C["hover"], border=C["border_strong"], font=F(9.0), padx=10, pady=6,
+                   radius=10).pack(side="right", padx=(0, 6))
         dlg.protocol("WM_DELETE_WINDOW", close_dlg)
         dlg.bind("<Escape>", lambda _e: close_dlg())
         refresh_list()

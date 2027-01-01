@@ -104,6 +104,11 @@ namespace WindowsAIAssistant.Native
         {
             Form dialog = null;
             await Until(() => (dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text == title && f.Visible)) != null, 6000);
+            if (dialog != null)
+            {
+                // v3.0.58：等待弹窗淡入动效结束（Opacity=1）再断言 / 截图，避免捕获到半透明中间帧导致视觉回归不稳定
+                await Until(() => dialog.IsDisposed || !dialog.Visible || dialog.Opacity >= 0.999, 1500);
+            }
             return dialog;
         }
 
@@ -785,12 +790,53 @@ namespace WindowsAIAssistant.Native
             }
         }
 
+        // v3.0.58 第 1 项：统一弹窗布局健康检查——所有可见控件位于父容器与窗口客户区内、按钮高度 >= 30、
+        // 同容器按钮不重叠、底部操作按钮距窗口底边 2–38px，防止行高错位裁切或底部大片空白。
+        private static void RequireDialogLayoutHealth(Form f, string label)
+        {
+            Require(f != null && !f.IsDisposed, label + " 弹窗已释放");
+            foreach (Control c in Descendants(f))
+            {
+                if (!c.Visible) continue;
+                Control parent = c.Parent;
+                if (parent == null) continue;
+                Rectangle r = new Rectangle(f.PointToClient(c.PointToScreen(Point.Empty)), c.Size);
+                Require(r.Left >= -3 && r.Top >= -3 && r.Right <= f.ClientSize.Width + 3 && r.Bottom <= f.ClientSize.Height + 3,
+                    label + " 控件超出弹窗客户区: " + (c.Text ?? c.GetType().Name) + " bounds=" + r + " client=" + f.ClientSize);
+                Rectangle inParent = new Rectangle(parent.PointToClient(c.PointToScreen(Point.Empty)), c.Size);
+                Require(inParent.Left >= -3 && inParent.Top >= -3 && inParent.Right <= parent.ClientSize.Width + 3 && inParent.Bottom <= parent.ClientSize.Height + 3,
+                    label + " 控件超出父容器: " + (c.Text ?? c.GetType().Name) + " inParent=" + inParent + " parent=" + parent.ClientSize + " (" + parent.GetType().Name + ")");
+                if (c is Button)
+                {
+                    Require(c.Height >= 30 && c.Width >= 40, label + " 按钮尺寸异常: " + (c.Text ?? "") + " " + c.Size);
+                }
+            }
+            var buttons = Descendants(f).OfType<Button>().Where(b => b.Visible).ToList();
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                for (int j = i + 1; j < buttons.Count; j++)
+                {
+                    if (buttons[i].Parent != buttons[j].Parent) continue;
+                    Rectangle bi = new Rectangle(f.PointToClient(buttons[i].PointToScreen(Point.Empty)), buttons[i].Size);
+                    Rectangle bj = new Rectangle(f.PointToClient(buttons[j].PointToScreen(Point.Empty)), buttons[j].Size);
+                    Require(!bi.IntersectsWith(bj), label + " 按钮重叠: " + (buttons[i].Text ?? "") + " / " + (buttons[j].Text ?? ""));
+                }
+            }
+            if (buttons.Count > 0)
+            {
+                int maxBottom = buttons.Max(b => f.PointToClient(b.PointToScreen(new Point(0, b.Height))).Y);
+                int gap = f.ClientSize.Height - maxBottom;
+                Require(gap >= 2 && gap <= 38, label + " 底部留白异常: gap=" + gap + " client=" + f.ClientSize.Height + " bottom=" + maxBottom);
+            }
+        }
+
         private static async Task ClosePopup(string title, string action, string screenshot = null, Action<Form> verify = null)
         {
             var dialog = await WaitDialog(title);
             try
             {
                 await Task.Delay(200);
+                RequireDialogLayoutHealth(dialog, title);
                 if (verify != null) verify(dialog);
                 if (screenshot != null) CaptureDialog(dialog, screenshot);
                 FindDialogButton(dialog, action).PerformClick();
@@ -2306,7 +2352,7 @@ namespace WindowsAIAssistant.Native
                 new Rectangle(-1920, 0, 1920, 1080),
                 new Rectangle(1920, 0, 1366, 728)
             };
-            int[] pcts = new int[] { 100, 125, 150 };
+            int[] pcts = new int[] { 100, 125, 150, 175 };
             foreach (Rectangle area in areas)
             {
                 foreach (int pct in pcts)
@@ -2321,7 +2367,7 @@ namespace WindowsAIAssistant.Native
                         "多显示器 / 缩放场景弹窗未在工作区水平居中: area=" + area + " bounds=" + b);
                     Require(Math.Abs((b.Top + b.Height / 2) - (area.Top + area.Height / 2)) <= 1,
                         "多显示器 / 缩放场景弹窗未在工作区垂直居中: area=" + area + " bounds=" + b);
-                    if (pct == 150 && area.Width <= 1366)
+                    if ((pct == 150 || pct == 175) && area.Width <= 1366)
                     {
                         Require(b.Width <= area.Width - 40 && b.Height <= area.Height - 40,
                             "150% 缩放在小屏上未收缩到工作区以内: area=" + area + " bounds=" + b);
@@ -2333,8 +2379,8 @@ namespace WindowsAIAssistant.Native
             Require(Left >= screen.Left - 8 && Top >= screen.Top - 8 && Right <= screen.Right + 8 && Bottom <= screen.Bottom + 8,
                 "主窗口超出所在显示器工作区: " + Bounds + " screen=" + screen);
 
-            // 2) 真实弹窗 125% / 150% 缩放截图 + 全部可见控件不越界 / 按钮不重叠
-            foreach (int pct in new int[] { 125, 150 })
+            // 2) 真实弹窗 125% / 150% / 175% 缩放截图 + 全部可见控件不越界 / 按钮不重叠
+            foreach (int pct in new int[] { 125, 150, 175 })
             {
                 int scalePct = pct;
                 string shot = Path.Combine(outDir, "maintenance-" + scalePct + ".png");
@@ -2343,14 +2389,20 @@ namespace WindowsAIAssistant.Native
                     f.SuspendLayout();
                     f.Scale(new SizeF(scalePct / 100f, scalePct / 100f));
                     f.ResumeLayout(true);
+                    // 缩放后让 InputShell 等自绘容器的 Layout 回调重新按缩放后的壳宽收敛内部控件，避免只缩放子控件导致横向溢出
+                    f.PerformLayout();
+                    foreach (Control lc in Descendants(f)) lc.PerformLayout();
                     Application.DoEvents();
                     List<Control> leaf = Descendants(f).Where(c => c.Visible && (c is Button || c is TextBox || c is CheckBox || c is ComboBox)).ToList();
                     Require(leaf.Count >= 10, "缩放后维护弹窗控件缺失: " + leaf.Count);
                     foreach (Control c in leaf)
                     {
                         Point p = f.PointToClient(c.PointToScreen(Point.Empty));
+                        string chain = "";
+                        Control pc = c;
+                        for (int k = 0; k < 5 && pc != null; k++) { chain += pc.GetType().Name + ":" + pc.Bounds + "/" + pc.ClientSize + " "; pc = pc.Parent; }
                         Require(p.X >= -2 && p.Y >= -2 && p.X + c.Width <= f.ClientSize.Width + 2 && p.Y + c.Height <= f.ClientSize.Height + 2,
-                            "缩放后控件超出弹窗范围: pct=" + scalePct + " control=" + (c.Text ?? c.GetType().Name) + " bounds=" + new Rectangle(p, c.Size) + " client=" + f.ClientSize);
+                            "缩放后控件超出弹窗范围: pct=" + scalePct + " control=" + (c.Text ?? c.GetType().Name) + " bounds=" + new Rectangle(p, c.Size) + " client=" + f.ClientSize + " chain=" + chain);
                     }
                     List<Button> buttons = leaf.OfType<Button>().ToList();
                     for (int i = 0; i < buttons.Count; i++)
@@ -2369,7 +2421,47 @@ namespace WindowsAIAssistant.Native
                 await Until(() => !Application.OpenForms.Cast<Form>().Any(x => x.Text == "运行数据维护" && x.Visible), 5000);
                 Require(File.Exists(shot), "缩放后维护弹窗截图未生成: " + shot);
             }
-            log("PASS 视觉回归探针（v3.0.58）：125% / 150% 缩放与多显示器（主屏 / 左侧副屏 / 小屏）工作区适配，缩放后维护弹窗控件不越界不重叠并输出截图");
+            // 3) 四主题 × 100% / 125% / 150% 缩放视觉矩阵（运行数据维护弹窗；175% 缩放截图由上一段输出）
+            string originalTheme = Theme.Current;
+            string[] matrixThemes = new string[] { "default", "night", "eye", "ink" };
+            int[] matrixScales = new int[] { 100, 125, 150 };
+            try
+            {
+                foreach (string themeName in matrixThemes)
+                {
+                    foreach (int pct in matrixScales)
+                    {
+                        if (themeName == "default" && pct == 100) continue;
+                        Theme.Set(themeName);
+                        int scalePct = pct;
+                        string shot = Path.Combine(outDir, "theme-" + themeName + "-" + scalePct + ".png");
+                        Task close = ClosePopup("运行数据维护", "关闭", null, delegate(Form f)
+                        {
+                            if (scalePct != 100)
+                            {
+                                f.SuspendLayout();
+                                f.Scale(new SizeF(scalePct / 100f, scalePct / 100f));
+                                f.ResumeLayout(true);
+                                f.PerformLayout();
+                                foreach (Control lc in Descendants(f)) lc.PerformLayout();
+                                Application.DoEvents();
+                            }
+                            Require(Descendants(f).OfType<Label>().Any(l => (l.Text ?? "").Contains("总占用")), "主题矩阵维护弹窗内容缺失: " + Theme.Current);
+                            CaptureDialog(f, shot);
+                        });
+                        OpenMaintenance();
+                        await close;
+                        await Until(() => !Application.OpenForms.Cast<Form>().Any(x => x.Text == "运行数据维护" && x.Visible), 5000);
+                        Require(File.Exists(shot), "主题矩阵截图未生成: " + shot);
+                    }
+                }
+            }
+            finally
+            {
+                Theme.Set(originalTheme);
+            }
+            log("PASS 视觉回归探针（v3.0.58）：125% / 150% / 175% 缩放与多显示器（主屏 / 左侧副屏 / 小屏）工作区适配，缩放后维护弹窗控件不越界不重叠并输出截图");
+            log("PASS 视觉回归主题矩阵（v3.0.58）：四主题（default / night / eye / ink）× 100% / 125% / 150% 缩放维护弹窗截图输出到 visual-scale，供 tools/visual_regression.py 全量比对");
         }
     }
 }

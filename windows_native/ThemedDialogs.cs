@@ -33,6 +33,182 @@ namespace WindowsAIAssistant.Native
             return new Rectangle(x, y, w, h);
         }
 
+        // v3.0.58：弹窗布局自适应——测量单个控件的最小所需高度（按钮 / 输入 / 文本 / 列表 / 不可见图元 / 嵌套容器）。
+        internal static int RequiredDialogRowHeight(Control c, int width)
+        {
+            if (c == null || !c.Visible) return 0;
+            int minH = c.MinimumSize.Height;
+            int w = Math.Max(24, width);
+            if (c is Button)
+            {
+                return Math.Max(Math.Max(36, c.Height), minH);
+            }
+            if (c is TextBox || c is ComboBox || c is CheckBox)
+            {
+                return Math.Max(Math.Max(26, c.PreferredSize.Height), minH);
+            }
+            if (c is ListBox)
+            {
+                return Math.Max(96, minH);
+            }
+            if (c is Label)
+            {
+                Label label = (Label)c;
+                string text = c.Text ?? "";
+                if (text.Length == 0) return Math.Max(18, minH);
+                TextFormatFlags flags = TextFormatFlags.NoPrefix;
+                if (label.AutoEllipsis) flags |= TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+                else flags |= TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl;
+                Size measured = TextRenderer.MeasureText(text, c.Font, new Size(Math.Max(20, w - 4), Int32.MaxValue), flags);
+                return Math.Max(Math.Max(measured.Height + 2, 18), minH);
+            }
+            if (c is FlowLayoutPanel)
+            {
+                FlowLayoutPanel flow = (FlowLayoutPanel)c;
+                int max = 0;
+                foreach (Control child in flow.Controls)
+                {
+                    if (!child.Visible) continue;
+                    int childW = Math.Max(20, w - child.Margin.Horizontal);
+                    max = Math.Max(max, RequiredDialogRowHeight(child, childW) + child.Margin.Vertical);
+                }
+                return Math.Max(flow.Padding.Vertical + max, minH);
+            }
+            if (c is TableLayoutPanel)
+            {
+                TableLayoutPanel grid = (TableLayoutPanel)c;
+                int[] colWidths = grid.GetColumnWidths();
+                int total = grid.Padding.Vertical;
+                int percentMax = 0;
+                int percentRows = 0;
+                for (int row = 0; row < grid.RowCount; row++)
+                {
+                    int req = 0;
+                    for (int col = 0; col < grid.ColumnCount; col++)
+                    {
+                        Control child = grid.GetControlFromPosition(col, row);
+                        if (child == null || !child.Visible) continue;
+                        int colW = col < colWidths.Length && colWidths[col] > 8
+                            ? colWidths[col]
+                            : Math.Max(30, (w - grid.Padding.Horizontal) / Math.Max(1, grid.ColumnCount));
+                        int childW = Math.Max(20, colW - child.Margin.Horizontal);
+                        req = Math.Max(req, RequiredDialogRowHeight(child, childW) + child.Margin.Vertical);
+                    }
+                    RowStyle style = row < grid.RowStyles.Count ? grid.RowStyles[row] : null;
+                    if (style != null && style.SizeType == SizeType.Absolute)
+                        total += Math.Max((int)Math.Ceiling(style.Height), req);
+                    else if (style != null && style.SizeType == SizeType.Percent)
+                    {
+                        // 多行按百分比等分的网格：不按行累加最小高度（否则卡片网格会被放大），只要求能容纳最高一行
+                        percentRows++;
+                        percentMax = Math.Max(percentMax, Math.Min(req, 240));
+                    }
+                    else
+                        total += Math.Min(req, 240);
+                }
+                if (percentRows > 0) total += percentMax;
+                return Math.Max(total + grid.Margin.Vertical, minH);
+            }
+            if (c is RoundedFrame || c is Panel)
+            {
+                int childMax = 0;
+                int innerW = Math.Max(20, w - c.Padding.Horizontal);
+                foreach (Control child in c.Controls)
+                {
+                    if (!child.Visible) continue;
+                    int childW = Math.Max(20, innerW - child.Margin.Horizontal);
+                    childMax = Math.Max(childMax, RequiredDialogRowHeight(child, childW) + child.Margin.Vertical);
+                }
+                return Math.Max(c.Padding.Vertical + childMax, minH);
+            }
+            if (c is DialogHeroView) return Math.Max(24, minH);
+            if (c is OptionView) return Math.Max(54, minH);
+            if (c is NativeVisual) return Math.Max(24, minH);
+            return Math.Max(Math.Max(24, c.Height), minH);
+        }
+
+        // v3.0.58：弹窗布局自适应——修正过小的固定行高，并在固定行合计（含可拉伸行最小需求）超出客户区时自动增高窗口；
+        // 无拉伸行的弹窗若高度明显大于内容所需则自动收紧，统一消除底部大片空白。
+        internal static bool AutoFitDialog(Form dialog)
+        {
+            if (dialog == null || dialog.IsDisposed) return false;
+            TableLayoutPanel root = null;
+            foreach (Control c in dialog.Controls)
+            {
+                root = c as TableLayoutPanel;
+                if (root != null) break;
+            }
+            if (root == null || root.RowCount <= 0) return false;
+            int contentW = Math.Max(120, dialog.ClientSize.Width - dialog.Padding.Horizontal);
+            int fixedNeed = dialog.Padding.Vertical;
+            int percentNeed = 0;
+            int percentCount = 0;
+            bool changedRow = false;
+            for (int row = 0; row < root.RowCount; row++)
+            {
+                RowStyle style = row < root.RowStyles.Count ? root.RowStyles[row] : null;
+                int req = 0;
+                for (int col = 0; col < root.ColumnCount; col++)
+                {
+                    Control child = root.GetControlFromPosition(col, row);
+                    if (child == null || !child.Visible) continue;
+                    int colW = root.ColumnCount <= 1 ? contentW : Math.Max(40, contentW / root.ColumnCount);
+                    req = Math.Max(req, RequiredDialogRowHeight(child, Math.Max(20, colW - child.Margin.Horizontal)) + child.Margin.Vertical);
+                }
+                if (style == null)
+                {
+                    fixedNeed += req;
+                    continue;
+                }
+                if (style.SizeType == SizeType.Absolute)
+                {
+                    int cur = (int)Math.Ceiling(style.Height);
+                    if (req > cur && req - cur <= 240)
+                    {
+                        style.Height = req;
+                        cur = req;
+                        changedRow = true;
+                    }
+                    fixedNeed += cur;
+                }
+                else if (style.SizeType == SizeType.Percent)
+                {
+                    percentCount++;
+                    percentNeed += Math.Min(req, 240);
+                }
+                else
+                {
+                    fixedNeed += Math.Max(req, (int)Math.Ceiling(style.Height));
+                }
+            }
+            int need = fixedNeed + percentNeed;
+            int current = dialog.ClientSize.Height;
+            Rectangle area = Screen.FromControl(dialog).WorkingArea;
+            int chrome = Math.Max(0, dialog.Height - dialog.ClientSize.Height);
+            int maxClient = Math.Max(180, area.Height - 40 - chrome);
+            int target = current;
+            if (need > current)
+            {
+                target = Math.Min(Math.Max(need + 2, current), maxClient);
+            }
+            else if (percentCount == 0 && need < current - 6)
+            {
+                target = Math.Max(Math.Max(need + 2, 120), Math.Min(current, maxClient));
+            }
+            bool changed = changedRow || target != current;
+            if (target != current)
+            {
+                dialog.ClientSize = new Size(dialog.ClientSize.Width, target);
+            }
+            if (changed)
+            {
+                if (dialog.ClientSize.Height > current && dialog.Top + dialog.Height > area.Bottom)
+                    dialog.Top = Math.Max(area.Top, area.Bottom - dialog.Height);
+                dialog.PerformLayout();
+            }
+            return changed;
+        }
+
         // Every secondary window uses the same palette, rounded cards, typography and buttons as the main window.
         private Form SurfaceDialog(string title, int width, int height, int minHeight = 180, bool resizable = false)
         {
@@ -57,6 +233,7 @@ namespace WindowsAIAssistant.Native
             sy = Math.Max(area.Top, Math.Min(sy, Math.Max(area.Top, area.Bottom - dialog.Height)));
             dialog.Location = new Point(sx, sy);
             dialog.HandleCreated += delegate { Theme.ApplyTitleBar(dialog, Theme.Current == "night"); };
+            dialog.Load += delegate { AutoFitDialog(dialog); };
             dialog.Shown += delegate { Motion.FadeIn(dialog); };
             return dialog;
         }
@@ -256,6 +433,7 @@ namespace WindowsAIAssistant.Native
                 control.Top = top;
             };
             frame.Resize += delegate { layout(); };
+            frame.Layout += delegate { layout(); };
             frame.HandleCreated += delegate { layout(); };
             control.Enter += delegate { frame.BorderColor = FieldAccent; frame.Invalidate(); };
             control.Leave += delegate { frame.BorderColor = Theme.Border; frame.Invalidate(); };

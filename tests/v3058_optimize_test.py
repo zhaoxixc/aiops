@@ -284,6 +284,7 @@ def test_ui_anchors():
     themed = (ROOT / "windows_native" / "ThemedDialogs.cs").read_text(encoding="utf-8")
     program = (ROOT / "windows_native" / "Program.cs").read_text(encoding="utf-8")
     reg = (ROOT / "windows_native" / "RegressionDialogs.cs").read_text(encoding="utf-8")
+    backup_views = (ROOT / "windows_native" / "BackupViews.cs").read_text(encoding="utf-8")
     web_index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     web_app = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     web_css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
@@ -310,13 +311,22 @@ def test_ui_anchors():
     ))
     check("原生 Dialog.cs：维护弹窗数据备份入口 / 备份弹窗（列表 / 立即备份 / 校验还原确认 / 自动备份）/ 审计锚点 / 允许回退 v2 开关", not nat_missing, str(nat_missing))
     nat_backup_missing = missing(dialogs, (
-        "var layout = Stack(24, 6, -100, 6, 40, 8, 34, 6, 22, 6, 40);",
+        "var layout = Stack(24, 6, 34, 6, -100, 6, 56, 8, 34, 6, 22, 6, 40, 6, 40);",
+        'AccessibleName = "搜索数据备份"', 'AccessibleName = "数据备份筛选"',
+        'Btn("导入备份…", null)', 'Btn("导出所选…", null)', 'Btn("删除所选", null)',
+        'backend.Post("api/data/restore/preview"', 'backend.Post("api/data/backups/export"',
+        'backend.Post("api/data/backup/import"', 'backend.Post("api/data/backups/delete"',
+        "BackupAutoText(", "BackupPreviewMessage(", "BackupLabelChip(",
+        'filterKind.Items.AddRange(new object[] { "全部备份", "手动备份", "自动备份", "导入备份", "还原前备份", "校验失败" })',
+    )) + missing(backup_views, (
+        "internal sealed class DataBackupList", "internal sealed class DataBackupPanel",
+        "DrawChip(", "EmptyTitle", "EmptyHint", "校验失败",
     )) + missing(reg, (
         "数据备份与还原弹窗（v3.0.58）", "数据备份与还原底部按钮被裁切",
         'RequireDialogButtonBottomGap(f, 24, "数据备份与还原弹窗")',
         "backupList.Height >= 160",
     ))
-    check("原生数据备份与还原弹窗布局修复：列表拉伸 / 底部按钮 40px 行高完整显示 + 回归断言（按钮高度 / 越界 / 父容器裁切 / 底部留白）", not nat_backup_missing, str(nat_backup_missing))
+    check("原生数据备份与还原弹窗（v3.0.58 增强）：搜索 / 标签筛选 / 标签胶囊与空状态插画 / 差异预览还原 / 导出导入删除 / 自动备份状态与保留同行高 + 回归断言", not nat_backup_missing, str(nat_backup_missing))
     nat_ops_missing = missing(operations, (
         "DeviceTransportText", "加密 v4", "加密 v3", "未加密 v2", "DeviceTransportText(d)",
         "NotifyFixTransitions", "NotifyTray", "ShowBalloonTip(4000",
@@ -344,10 +354,52 @@ def test_ui_anchors():
         "PASS 视觉回归探针（v3.0.58）",
     )) + missing(program, ("Observe(RefreshFixes(false)); return;",))
     check("原生多显示器 / 125%-150% 缩放：FitDialogBounds + SurfaceDialog 工作区居中 + VisualScaleProbe 截图与越界 / 重叠断言", not nat_scale_missing, str(nat_scale_missing))
+    toast_cs = (ROOT / "windows_native" / "Toast.cs").read_text(encoding="utf-8")
+    design_tokens_cs = (ROOT / "windows_native" / "DesignTokens.cs").read_text(encoding="utf-8")
+    tk_theme = (ROOT / "app" / "desktop" / "theme.py").read_text(encoding="utf-8")
+    from app import design_tokens as _dt13
+    nat_polish_missing = missing(design_tokens_cs, (
+        "DensityComfortableControl = 38, DensityComfortableRow = 44",
+        "DensityCompactControl = 32, DensityCompactRow = 36",
+    )) + missing(backup_views, ("internal bool Compact", "ItemHeight = value ? 44 : 52")) + missing(toast_cs, (
+        "internal static class AppToast", "internal static void Show(Control owner, string message, string kind, int ms)",
+        "internal static void Success(Control owner, string message)", "internal static void Error(Control owner, string message)",
+        "Motion.FadeIn(form)", "Theme.SuccessBg", "Theme.DangerBg",
+    )) + missing(dialogs, (
+        "AppToast.Success(dlg, \"数据备份已创建\")", "AppToast.Error(dlg, \"创建数据备份失败\")",
+        "AppToast.Success(dlg, \"数据备份已还原\")", "AppToast.Success(dlg, \"数据备份已删除\")",
+        "AppToast.Success(dlg, \"数据备份已导出\")", "AppToast.Success(dlg, \"数据备份已导入\")",
+    )) + missing(tk_theme, ("UI_DENSITY = _dt.DENSITY", "def density_metrics(name: str = \"comfortable\") -> dict:",
+                            "kind: str = \"info\"", "win._itexe_toast_kind = kind", "C.get(\"green_text\")", "C.get(\"red_text\")"))
+    check("第 13 项视觉精细度：统一语义轻提示 AppToast（success / error / info 语义色 + 减弱动态效果）/ 状态胶囊与空状态插画 / 密度 token 与 Tk 提示语义边框",
+          not nat_polish_missing
+          and _dt13.density_metrics("compact").get("controlHeight") == 32
+          and _dt13.density_metrics("comfortable").get("rowHeight") == 44
+          and _dt13.normalize_density("compact") == "compact" and _dt13.normalize_density("bogus") == "comfortable",
+          str(nat_polish_missing))
+    nat_autofit_missing = missing(themed, (
+        "internal static int RequiredDialogRowHeight(Control c, int width)",
+        "internal static bool AutoFitDialog(Form dialog)",
+        "dialog.Load += delegate { AutoFitDialog(dialog); };",
+        "frame.Layout += delegate { layout(); };",
+    )) + missing(reg, (
+        "private static void RequireDialogLayoutHealth(Form f, string label)",
+        "RequireDialogLayoutHealth(dialog, title);",
+        "dialog.Opacity >= 0.999",
+        "new int[] { 100, 125, 150, 175 }",
+        "new int[] { 125, 150, 175 }",
+        'theme-" + themeName + "-" + scalePct + ".png',
+        "四主题（default / night / eye / ink）× 100% / 125% / 150%",
+        "缩放后控件超出弹窗范围",
+    ))
+    check("原生第 1 项：弹窗布局自适应 AutoFitDialog / 行高测量 + 全部弹窗统一布局健康断言（控件不越界 / 按钮不重叠 / 底部留白）+ 四主题 × 100-175% 缩放视觉矩阵", not nat_autofit_missing, str(nat_autofit_missing))
 
     web_missing = missing(web_index, (
         'id="btnMaintBackups"', 'id="dataBackupModal"', 'id="btnDataBackupCreate"', 'id="btnDataBackupRestore"',
         'id="btnDataBackupAutoSave"', 'id="dataBackupAuto"', 'id="dataBackupInterval"', 'id="dataBackupList"',
+        'id="btnDataBackupExport"', 'id="btnDataBackupImport"', 'id="btnDataBackupDelete"',
+        'id="dataBackupSearch"', 'id="dataBackupFilter"', 'id="dataBackupAutoInfo"', 'id="dataBackupFile"',
+        'data-density="comfortable"', 'data-density="compact"', 'class="density-item"',
         'id="btnAuditAnchor"', 'id="auditAllowV2"', 'id="auditSecurityInfo"',
         'id="commandPaletteModal"', 'id="paletteInput"', 'id="paletteResults"', 'id="btnClosePalette"',
     )) + missing(web_app, (
@@ -355,19 +407,33 @@ def test_ui_anchors():
         "function saveDataBackupPolicy()", "function refreshAuditSecurity()", "function exportAuditAnchor()",
         "function toggleAuditAllowV2()", "function deviceTransportLabel(d)", "device-tag transport",
         "function openPalette()", "function paletteSearch()", "function paletteRun(item)", "/api/search?q=",
+        "function visibleDataBackups()", "function backupAutoText(auto)", "function exportSelectedDataBackup()",
+        "function importDataBackupsFromFile(file)", "function deleteSelectedDataBackup()",
+        "/api/data/restore/preview", "/api/data/backups/delete", "/api/data/backup/upload",
+        "差异预览：将更新 ", "dataBackupAutoInfo", "status-chip", "empty-glyph",
+        "function densityApply(name, persist)", "function densityNormalize(name)", "itexe_density",
+        "function toastOk(msg, ms)", "function toastErr(msg, ms)", "data-kind",
+        "DENSITY_LABELS", "已切换界面密度：",
         "notesScheduleDraftSave", "/api/notes/draft", "/api/notes/draft/discard", "检测到这篇笔记有未保存的草稿",
         "(e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 'k'",
         "if (!$('#dataBackupModal').classList.contains('hidden')) { closeDataBackups(); return; }",
         "if (paletteOpen()) { closePalette(); return; }",
     )) + missing(web_css, (
         ".device-tag.transport.secure", ".data-backup-item", ".command-palette-modal", ".palette-item.selected",
-        ".op-card.palette-target",
+        ".op-card.palette-target", ".data-backup-toolbar", ".status-chip", ".status-chip.success",
+        ".status-chip.danger", ".audit-empty .empty-glyph", ".data-backup-chips",
+        'html[data-density="compact"]', ".density-item", ".theme-menu-divider",
+        '.toast[data-kind="success"]', '.toast[data-kind="error"]',
     ))
-    check("Web：数据备份弹窗 / 审计锚点与允许回退 v2 / 设备传输加密标记 / Notes 草稿恢复 / Ctrl+K 命令面板与样式", not web_missing, str(web_missing))
+    check("Web：数据备份弹窗（搜索筛选 / 差异预览还原 / 导出 / 上传导入 / 删除 / 自动备份状态 / 状态胶囊与空状态插画）/ 审计锚点与允许回退 v2 / 设备传输加密标记 / Notes 草稿恢复 / Ctrl+K 命令面板与样式", not web_missing, str(web_missing))
 
     tk_missing = missing(tk, (
         "def open_data_backups_dialog(self)", 'PillButton(clean_row2, "数据备份…", command=self.open_data_backups_dialog',
         "data_backup.create_backup(", "data_backup.restore_backup(", "data_backup.list_backups()",
+        "data_backup.preview_restore(", "data_backup.export_backup(", "data_backup.import_backup(",
+        "data_backup.delete_backup(", "def auto_status_text(", "state_data[\"auto\"]",
+        "search_var = tk.StringVar", "filter_var = tk.StringVar",
+        "差异预览：将更新 ", 'PillButton(foot, "导出所选…"', 'PillButton(foot, "导入备份…"', 'PillButton(foot, "删除所选"',
         "data_backup_enabled", "data_backup_interval_hours",
         'PillButton(foot, "导出锚点", command=export_anchor', "audit.create_anchor(",
         "允许回退 v2（无传输加密）", "remote.security_status()", "remote.clear_transport_cache()",
@@ -380,7 +446,7 @@ def test_ui_anchors():
         "def _draft_tick(self):", "def _schedule_draft_save(self):", "notes.save_draft(self.current_path",
         "notes.get_draft(self.current_path)", "notes.discard_draft(self.current_path)", "恢复未保存草稿",
     ))
-    check("Tk：数据备份弹窗入口 / 审计锚点与允许回退 v2 / 设备传输加密 / Notes 草稿 / Ctrl+K 面板 / 托盘通知", not tk_missing, str(tk_missing))
+    check("Tk：数据备份弹窗（搜索筛选 / 差异预览还原 / 导出导入删除 / 自动备份状态）/ 审计锚点与允许回退 v2 / 设备传输加密 / Notes 草稿 / Ctrl+K 面板 / 托盘通知", not tk_missing, str(tk_missing))
 
 
 def test_visual_regression():
@@ -452,10 +518,35 @@ def test_visual_regression():
         check("update 模式把候选截图写入基线目录（退出码 0）",
               rc_upd == 0 and (upd_base / "big.png").is_file() and (upd_base / "big.png").read_bytes() == (cand / "big.png").read_bytes())
 
-        # 仓库基线目录：真实原生回归截图（dialogs 模式输出）
+        # 掩码：忽略动态区域（备份时间戳等）
+        make(base / "mask.png")
+        make(cand / "mask.png", stripe=100)
+        r = visual_regression.compare_images(cand / "mask.png", base / "mask.png")
+        check("未加掩码时动态区域差异判失败", r["ok"] is False, str(r)[:160])
+        r = visual_regression.compare_images(cand / "mask.png", base / "mask.png", masks=["0,100,240,11"])
+        check("masks 像素矩形忽略动态区域后判通过（记录 masked_pixels / diff_pixels=0）",
+              r["ok"] is True and r["masked_pixels"] == 2640 and r["diff_pixels"] == 0, str(r)[:240])
+        r = visual_regression.compare_images(cand / "mask.png", base / "mask.png", masks=["0,62%,100%,8%"])
+        check("masks 支持百分比坐标（0,62%,100%,8% 覆盖动态条带）",
+              r["ok"] is True and r["masked_pixels"] == 3120 and r["diff_pixels"] == 0, str(r)[:220])
+        pm = visual_regression.parse_mask("25%, 25%, 50%, 50%", 240, 160)
+        check("parse_mask 百分比解析正确并裁剪", pm == (60, 40, 120, 80), str(pm))
+        rep_m = visual_regression.compare_dirs(cand, base, report_dir=diff, only=["mask.png"],
+                                               masks={"mask.png": ["0,100,240,11"]})
+        check("compare_dirs masks 按路径忽略动态区域通过", rep_m["ok"] is True and rep_m["total"] == 1, str(rep_m)[:220])
+        rc_mask = visual_regression.main(["compare", "--candidate", str(cand), "--baseline", str(base),
+                                          "--report-dir", str(diff), "--only", "mask.png",
+                                          "--mask", "mask.png=0,100,240,11"])
+        check("CLI --mask REL=x,y,w,h 生效（退出码 0）", rc_mask == 0, str(rc_mask))
+
+        # 仓库基线目录：真实原生回归截图（dialogs 模式输出，全量 66 张）
         baselines = ROOT / "tests" / "visual_baselines"
-        needed = ("maintenance.png", "audit.png", "settings.png", "data-backups.png",
-                  "visual-scale/maintenance-125.png", "visual-scale/maintenance-150.png")
+        needed = ("maintenance.png", "audit.png", "settings.png", "data-backups.png", "notes.png", "report.png",
+                  "visual-scale/maintenance-125.png", "visual-scale/maintenance-150.png",
+                  "visual-scale/maintenance-175.png")
+        for theme_name in ("night", "eye", "ink"):
+            for pct in (100, 125, 150):
+                needed += (f"visual-scale/theme-{theme_name}-{pct}.png",)
         absent = [n for n in needed if not (baselines / n).is_file()]
         sizes = {}
         for n in needed:
@@ -463,16 +554,25 @@ def test_visual_regression():
             if p.is_file():
                 with Image.open(p) as im:
                     sizes[n] = im.size
-        check("tests/visual_baselines 收录原生 125% / 150% 缩放与关键弹窗基线截图",
-              not absent and all(w >= 300 and h >= 200 for w, h in sizes.values()), f"absent={absent} sizes={sizes}")
+        baseline_count = len(list(baselines.rglob("*.png"))) if baselines.is_dir() else 0
+        check("tests/visual_baselines 收录全量弹窗截图（>= 66 张）含四主题 × 100/125/150% 与 175% 缩放基线",
+              not absent and baseline_count >= 66 and all(w >= 200 and h >= 80 for w, h in sizes.values()),
+              f"absent={absent} count={baseline_count} sizes={sizes}")
         if not absent:
-            self_report = visual_regression.compare_dirs(baselines, baselines, report_dir=diff, only=list(needed))
-            check("基线目录自比对全部通过", self_report["ok"] is True and self_report["total"] == len(needed), str(self_report)[:200])
+            self_report = visual_regression.compare_dirs(baselines, baselines, report_dir=diff)
+            check("基线目录全量自比对全部通过",
+                  self_report["ok"] is True and self_report["total"] == baseline_count, str(self_report)[:200])
             m125 = sizes["visual-scale/maintenance-125.png"]
             m150 = sizes["visual-scale/maintenance-150.png"]
+            m175 = sizes["visual-scale/maintenance-175.png"]
             base_m = sizes["maintenance.png"]
-            check("125% / 150% 缩放截图尺寸随缩放递增（150% > 125% > 100%）",
-                  m150[0] > m125[0] > base_m[0] and m150[1] > m125[1] > base_m[1], f"{base_m} -> {m125} -> {m150}")
+            check("125% / 150% / 175% 缩放截图尺寸随缩放递增（175% > 150% > 125% > 100%）",
+                  m175[0] > m150[0] > m125[0] > base_m[0] and m175[1] > m150[1] > m125[1] > base_m[1],
+                  f"{base_m} -> {m125} -> {m150} -> {m175}")
+            check("四主题矩阵截图尺寸一致（night / eye / ink × 100% 与 maintenance.png 同尺寸）",
+                  sizes["visual-scale/theme-night-100.png"] == base_m
+                  and sizes["visual-scale/theme-eye-100.png"] == base_m
+                  and sizes["visual-scale/theme-ink-100.png"] == base_m, str({k: sizes[k] for k in sizes if "theme-" in k}))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -483,7 +583,7 @@ def test_hygiene():
     check("版本号保持 native 3.0.58 / app 1.48（不升版本）",
           str(ver.get("native")) == "3.0.58" and str(ver.get("app")) == "1.48", str(ver))
     cs_files = ["PaletteDialog.cs", "Dialogs.cs", "Operations.cs", "NotesDialog.cs", "ThemedDialogs.cs",
-                "Program.cs", "RegressionDialogs.cs"]
+                "Program.cs", "RegressionDialogs.cs", "BackupViews.cs", "Toast.cs", "DesignTokens.cs"]
     bad_tokens = {}
     for name in cs_files:
         src = (ROOT / "windows_native" / name).read_text(encoding="utf-8")
@@ -496,10 +596,14 @@ def test_hygiene():
     banned_glyphs = ("\u25b8", "\u25be", "\u21bb", "\u25cb")
     changed = [
         "app/search.py", "app/notes.py", "app/devices.py", "app/desktop/controller.py", "app/desktop/notes_window.py",
+        "app/data_backup.py", "app/maintenance.py", "app/design_tokens.py", "app/design_tokens.json",
+        "app/desktop/theme.py",
         "server.py", "web/index.html", "web/app.js", "web/styles.css",
         "windows_native/PaletteDialog.cs", "windows_native/Dialogs.cs", "windows_native/Operations.cs",
         "windows_native/NotesDialog.cs", "windows_native/ThemedDialogs.cs", "windows_native/Program.cs",
-        "windows_native/RegressionDialogs.cs", "tools/visual_regression.py", "tests/v3058_optimize_test.py",
+        "windows_native/RegressionDialogs.cs", "windows_native/BackupViews.cs",
+        "windows_native/Toast.cs", "windows_native/DesignTokens.cs",
+        "tools/visual_regression.py", "tests/v3058_optimize_test.py", "tests/data_reliability_test.py",
     ]
     bad = []
     for rel in changed:

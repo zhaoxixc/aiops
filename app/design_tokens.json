@@ -66,6 +66,22 @@
     "focus": {
       "ringWidth": 2,
       "offset": 2
+    },
+    "density": {
+      "comfortable": {
+        "controlHeight": 38,
+        "rowHeight": 44,
+        "gap": 12,
+        "pad": 12,
+        "listItem": 52
+      },
+      "compact": {
+        "controlHeight": 32,
+        "rowHeight": 36,
+        "gap": 8,
+        "pad": 8,
+        "listItem": 44
+      }
     }
   },
   "themes": {

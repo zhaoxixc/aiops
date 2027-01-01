@@ -32,6 +32,9 @@ namespace WindowsAIAssistant.Native
         internal const float IconStroke = 1.75f;
         internal const int IconSize = 16, IconSmall = 14, IconLarge = 20;
         internal const float FocusRingWidth = 2f;
+        // v3.0.58 第 13 项：界面密度 token（舒适 / 紧凑，与 app/design_tokens.json foundation.density 对齐）
+        internal const int DensityComfortableControl = 38, DensityComfortableRow = 44;
+        internal const int DensityCompactControl = 32, DensityCompactRow = 36;
         internal const string FontSans = "Microsoft YaHei UI";
         internal const string FontMono = "Cascadia Mono";
         internal const string FontMonoFallback = "Consolas";

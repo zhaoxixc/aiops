@@ -763,19 +763,35 @@ def startup_cleanup() -> dict:
     except Exception:  # noqa: BLE001
         actions["history_images"] = {"removed": 0, "freed": 0}
     try:
-        from . import data_backup
-        created = data_backup.auto_backup_if_due()
-        actions["data_backup"] = {"created": bool(created), "name": str((created or {}).get("name") or "")}
+        due = run_due_tasks()
+        actions["data_backup"] = due["data_backup"]
+        actions["audit_anchor"] = due["audit_anchor"]
     except Exception:  # noqa: BLE001
         actions["data_backup"] = {"created": False, "name": ""}
-    try:
-        from . import audit
-        anchor = audit.auto_anchor_if_due(float(policy.get("audit_anchor_interval_hours", 24)))
-        actions["audit_anchor"] = {"created": bool(anchor), "name": str((anchor or {}).get("name") or "")}
-    except Exception:  # noqa: BLE001
         actions["audit_anchor"] = {"created": False, "name": ""}
     invalidate_stats()
     return actions
+
+
+def run_due_tasks() -> dict:
+    """到期周期任务（v3.0.58）：自动数据备份与审计锚点导出（幂等，服务后台定时与启动清理共用）。"""
+    result = {"data_backup": {"created": False, "name": ""}, "audit_anchor": {"created": False, "name": ""}}
+    try:
+        from . import data_backup
+        created = data_backup.auto_backup_if_due()
+        result["data_backup"] = {"created": bool(created), "name": str((created or {}).get("name") or "")}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        policy = get_policy()
+        from . import audit
+        anchor = audit.auto_anchor_if_due(float(policy.get("audit_anchor_interval_hours", 24)))
+        result["audit_anchor"] = {"created": bool(anchor), "name": str((anchor or {}).get("name") or "")}
+    except Exception:  # noqa: BLE001
+        pass
+    if result["data_backup"]["created"] or result["audit_anchor"]["created"]:
+        invalidate_stats()
+    return result
 
 
 def append_server_log(line: str) -> None:

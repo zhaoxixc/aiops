@@ -255,6 +255,97 @@ def test_data_backup():
           len(after) <= 3 and any(b["name"] == names[-1] for b in after), str([b["name"] for b in after]))
 
 
+def test_data_backup_enhancements():
+    print("== 2b. 数据备份增强：差异预览 / 导出 / 导入 / 删除 / 自动备份状态 / 周期任务 ==")
+    (DATA_DIR / "config.json").write_text('{"llm":{"model":"v1"}}', encoding="utf-8")
+    (DATA_DIR / "notes").mkdir(exist_ok=True)
+    (DATA_DIR / "notes" / "diff.md").write_text("version-1", encoding="utf-8")
+    info = data_backup.create_backup(label="preview")
+    name = info["name"]
+    pv0 = data_backup.preview_restore(name)
+    check("preview_restore 内容一致时 modified=0 / added=0 / unchanged=文件总数",
+          pv0.get("name") == name and pv0.get("modified_count") == 0 and pv0.get("added_count") == 0
+          and pv0.get("unchanged") == pv0.get("total") and pv0.get("total", 0) >= 2, str(pv0)[:220])
+    (DATA_DIR / "config.json").write_text('{"llm":{"model":"v2"}}', encoding="utf-8")
+    (DATA_DIR / "notes" / "diff.md").unlink()
+    (DATA_DIR / "extra_new.json").write_text('{"extra":true}', encoding="utf-8")
+    pv = data_backup.preview_restore(name)
+    check("preview_restore 列出将更新 config.json / 将新增 notes/diff.md，并标记当前多余文件不受影响",
+          [x["path"] for x in pv.get("modified") or []] == ["config.json"]
+          and [x["path"] for x in pv.get("added") or []] == ["notes/diff.md"]
+          and [x["path"] for x in pv.get("untouched") or []] == ["extra_new.json"]
+          and pv.get("modified_count") == 1 and pv.get("added_count") == 1 and pv.get("untouched_count") == 1
+          and pv.get("data_schema_version") == data_backup._schema_version(), str(pv)[:300])
+
+    export_path = DATA_DIR.parent / "exported-backup.zip"
+    ex = data_backup.export_backup(name, str(export_path))
+    check("export_backup 复制 ZIP 到指定绝对路径并返回 SHA256",
+          export_path.is_file() and ex.get("sha256") == hashlib.sha256(export_path.read_bytes()).hexdigest()
+          and ex.get("bytes") == export_path.stat().st_size and ex.get("name") == name, str(ex)[:220])
+    rel_rejected = False
+    try:
+        data_backup.export_backup(name, "relative.zip")
+    except ValueError:
+        rel_rejected = True
+    check("export_backup 拒绝相对路径 / 目录路径", rel_rejected)
+
+    imp = data_backup.import_backup(str(export_path))
+    imp_name = imp.get("name", "")
+    check("import_backup 校验外部 ZIP 并落盘为 data-backup-*-import.zip",
+          imp.get("imported") is True and imp_name.endswith("-import.zip") and imp.get("label") == "import"
+          and (data_backup.DATA_BACKUP_DIR / imp_name).is_file(), str(imp)[:220])
+    pv_imp = data_backup.preview_restore(imp_name)
+    check("导入后的备份可继续做还原差异预览", pv_imp.get("name") == imp_name and pv_imp.get("total") == pv.get("total"))
+
+    bad_zip = DATA_DIR.parent / "bad-backup.zip"
+    with zipfile.ZipFile(bad_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("config.json", '{"tampered": true}')
+        zf.writestr("manifest.json", json.dumps({
+            "schema": 1, "kind": "itexe-data-backup", "created_at": "2099-01-01 00:00:00", "label": "bad",
+            "data_schema_version": 2,
+            "files": [{"path": "config.json", "bytes": 17,
+                       "sha256": hashlib.sha256(b'{"original":true}').hexdigest()}]}, ensure_ascii=False))
+    bad_msg = ""
+    try:
+        data_backup.import_backup(str(bad_zip))
+    except ValueError as exc:
+        bad_msg = str(exc)
+    check("import_backup 对 SHA256 不符的 ZIP 拒绝导入", "校验失败" in bad_msg, bad_msg)
+
+    up = data_backup.import_uploaded_backup("browser-upload.zip", export_path.read_bytes())
+    check("import_uploaded_backup 支持浏览器上传字节流导入",
+          up.get("imported") is True and up.get("name", "").endswith("-import.zip"), str(up)[:200])
+    empty_rejected = False
+    try:
+        data_backup.import_uploaded_backup("empty.zip", b"")
+    except ValueError:
+        empty_rejected = True
+    check("import_uploaded_backup 拒绝空文件", empty_rejected)
+
+    deleted = data_backup.delete_backup(imp_name)
+    check("delete_backup 删除指定备份文件",
+          deleted.get("deleted") == imp_name and not (data_backup.DATA_BACKUP_DIR / imp_name).exists(), str(deleted))
+
+    from app import maintenance  # noqa: E402
+    maintenance.save_policy({"data_backup_enabled": 1, "data_backup_interval_hours": 12})
+    auto = data_backup.auto_status(data_backup.list_backups()["backups"])
+    check("list_backups().auto 返回开关 / 间隔 / 上次时间 / 下次约剩余小时",
+          auto.get("enabled") is True and abs(float(auto.get("interval_hours")) - 12.0) < 0.01
+          and bool(auto.get("last_backup_at")) and auto.get("hours_remaining") is not None
+          and auto.get("due") is False, str(auto)[:240])
+    maintenance.save_policy({"data_backup_enabled": 0, "data_backup_interval_hours": 12})
+    auto_off = data_backup.auto_status(data_backup.list_backups()["backups"])
+    check("自动备份关闭时 auto.enabled=false 且 due=false",
+          auto_off.get("enabled") is False and auto_off.get("due") is False, str(auto_off))
+    maintenance.save_policy({"data_backup_enabled": 1, "data_backup_interval_hours": 24})
+    with patch.object(data_backup, "latest_backup_mtime", lambda: 0.0):
+        due = maintenance.run_due_tasks()
+    check("maintenance.run_due_tasks 到期时自动创建 auto 备份并返回结果结构",
+          due.get("data_backup", {}).get("created") is True
+          and due["data_backup"].get("name", "").endswith("-auto.zip")
+          and "audit_anchor" in due, str(due)[:240])
+
+
 def test_schema_migration():
     print("== 3. 数据 schema v2/v3 迁移与迁移前自动备份 ==")
     # 构造 v1 数据目录：部分顶层文件类型损坏
@@ -502,6 +593,37 @@ def test_http_apis():
               and (rs.get("result") or {}).get("audit_integrity", {}).get("ok") is True
               and isinstance((rs.get("result") or {}).get("storage"), dict)
               and ui_after == {}, str(rs)[:300] + " ui=" + str(ui_after))
+        st, raw = _http_call(port, "POST", "/api/data/restore/preview", {"name": name})
+        pvh = json.loads(raw)
+        check("POST /api/data/restore/preview 返回还原差异预览（added/modified/unchanged/untouched）",
+              st == 200 and pvh.get("ok") and isinstance(pvh.get("preview"), dict)
+              and "modified_count" in pvh["preview"] and "untouched_count" in pvh["preview"], str(pvh)[:220])
+        export_target = DATA_DIR.parent / "http-export.zip"
+        st, raw = _http_call(port, "POST", "/api/data/backups/export", {"name": name, "target": str(export_target)})
+        exh = json.loads(raw)
+        check("POST /api/data/backups/export 导出 ZIP 到指定路径",
+              st == 200 and exh.get("ok") and export_target.is_file()
+              and (exh.get("export") or {}).get("name") == name, str(exh)[:220])
+        st, raw = _http_call(port, "POST", "/api/data/backup/import", {"source": str(export_target)})
+        imh = json.loads(raw)
+        imp_http = (imh.get("backup") or {}).get("name", "")
+        check("POST /api/data/backup/import 导入外部 ZIP 并返回最新列表",
+              st == 200 and imh.get("ok") and imp_http.endswith("-import.zip")
+              and any(b["name"] == imp_http for b in imh.get("backups") or []), str(imh)[:220])
+        import base64 as _b64
+        blob = _b64.b64encode(export_target.read_bytes()).decode("ascii")
+        st, raw = _http_call(port, "POST", "/api/data/backup/upload", {"filename": "web.zip", "data": blob})
+        uph = json.loads(raw)
+        check("POST /api/data/backup/upload 接受 Base64 上传并导入",
+              st == 200 and uph.get("ok") and (uph.get("backup") or {}).get("name", "").endswith("-import.zip")
+              and isinstance(uph.get("auto"), dict), str(uph)[:220])
+        st, raw = _http_call(port, "POST", "/api/data/backups/delete", {"name": imp_http})
+        dlh = json.loads(raw)
+        check("POST /api/data/backups/delete 删除指定备份",
+              st == 200 and dlh.get("ok") and (dlh.get("deleted") or {}).get("deleted") == imp_http
+              and all(b["name"] != imp_http for b in dlh.get("backups") or []), str(dlh)[:220])
+        st, raw = _http_call(port, "POST", "/api/data/backup/upload", {"filename": "x.zip", "data": "not-base64!!"})
+        check("POST /api/data/backup/upload 拒绝非法 Base64（400）", st == 400, str(raw)[:160])
 
         # ---- 审计完整性字段
         audit.clear_events()
@@ -646,6 +768,7 @@ def main():
     try:
         test_release_metadata()
         test_data_backup()
+        test_data_backup_enhancements()
         test_schema_migration()
         test_audit_chain()
         test_http_apis()

@@ -58,6 +58,7 @@ MEASURE: dict = TYPOGRAPHY.get("measure") or {}
 MOTION: dict = FOUNDATION.get("motion") or {}
 ICON: dict = FOUNDATION.get("icon") or {}
 FOCUS: dict = FOUNDATION.get("focus") or {}
+DENSITY: dict = FOUNDATION.get("density") or {}
 
 
 def normalize_theme(name: str) -> str:
@@ -90,6 +91,18 @@ def space_px(name: str = "3") -> int:
 
 def motion_ms(kind: str = "base") -> int:
     return int(MOTION.get(kind, 180))
+
+
+def normalize_density(name: str = "comfortable") -> str:
+    """界面密度名称归一化：comfortable（舒适，默认）/ compact（紧凑）。"""
+    d = str(name or "").strip().lower()
+    return d if d in ("comfortable", "compact") else "comfortable"
+
+
+def density_metrics(name: str = "comfortable") -> dict:
+    """返回指定密度的基础尺寸（controlHeight / rowHeight / gap / pad / listItem）。"""
+    key = normalize_density(name)
+    return dict(DENSITY.get(key) or DENSITY.get("comfortable") or {})
 
 
 # ------------------------------------------------------------------ 对比度 / 可读性
@@ -214,8 +227,9 @@ def prefers_reduced_motion() -> bool:
 
 __all__ = [
     "TOKENS", "FOUNDATION", "THEME_DATA", "THEME_NAMES", "THEME_LABELS", "COLOR_TOKENS",
-    "RADIUS", "SPACING", "TYPOGRAPHY", "FONT_SIZE", "LINE_HEIGHT", "MEASURE", "MOTION", "ICON", "FOCUS",
+    "RADIUS", "SPACING", "TYPOGRAPHY", "FONT_SIZE", "LINE_HEIGHT", "MEASURE", "MOTION", "ICON", "FOCUS", "DENSITY",
     "normalize_theme", "theme_colors", "theme_shadow", "token_hex", "radius_px", "space_px", "motion_ms",
+    "normalize_density", "density_metrics",
     "relative_luminance", "contrast_ratio", "CONTRAST_RULES", "validate_tokens", "contrast_failures",
     "prefers_reduced_motion",
 ]

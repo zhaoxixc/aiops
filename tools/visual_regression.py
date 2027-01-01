@@ -10,7 +10,10 @@
   - 逐像素比较 RGB 三通道，任一通道差值 > tolerance（默认 12）记为差异像素；
   - 差异像素占比 <= max_ratio（默认 0.005，即 0.5%）视为通过；
   - 失败时在 --report-dir（默认 build/visual-diff）输出差异高亮图（红色标注差异像素）与 JSON 报告；
-  - --update 时把候选截图复制为基线（仅用于首次建立基线或确认 UI 改动后更新）。
+  - --update 时把候选截图复制为基线（仅用于首次建立基线或确认 UI 改动后更新）；
+  - --mask REL=x,y,w,h（可重复，REL 为截图相对路径或 * 代表全部）忽略动态区域（如备份时间戳），
+    坐标可为像素或百分比（如 40%,20%,30%,10%）；被掩码区域不计入差异统计；
+  - 基线目录下的 masks.json（{相对路径: ["x,y,w,h", ...]}）会在 compare_dirs 时自动生效，用于屏蔽带时间戳等动态区域。
 
 零第三方依赖：仅使用 Pillow（项目已用于测试截图解码）。
 """
@@ -49,8 +52,37 @@ def _open_rgb(path: Path):
         return im.convert("RGB")
 
 
+def parse_mask(spec, width: int, height: int):
+    """把 'x,y,w,h'（像素或带 % 的百分比）解析并裁剪为图像内的 (x, y, w, h) 像素矩形；无效返回 None。"""
+    try:
+        if isinstance(spec, (tuple, list)):
+            parts = list(spec)
+        else:
+            parts = [p.strip() for p in str(spec or "").split(",")]
+        if len(parts) != 4:
+            return None
+        vals = []
+        for i, raw in enumerate(parts):
+            text_v = str(raw).strip()
+            if text_v.endswith("%"):
+                base = width if i in (0, 2) else height
+                vals.append(int(round(float(text_v[:-1]) / 100.0 * base)))
+            else:
+                vals.append(int(round(float(text_v))))
+        x, y, w, h = vals
+        x = max(0, min(width, x))
+        y = max(0, min(height, y))
+        w = max(0, min(width - x, w))
+        h = max(0, min(height - y, h))
+        if w <= 0 or h <= 0:
+            return None
+        return (x, y, w, h)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def compare_images(candidate, baseline, tolerance: int = DEFAULT_TOLERANCE,
-                   max_ratio: float = DEFAULT_MAX_RATIO, diff_path=None) -> dict:
+                   max_ratio: float = DEFAULT_MAX_RATIO, diff_path=None, masks=None) -> dict:
     """比较两张截图，返回比对结果字典（ok / diff_pixels / diff_ratio / max_diff / reason）。"""
     _require_pil()
     cand_path = Path(candidate)
@@ -60,7 +92,7 @@ def compare_images(candidate, baseline, tolerance: int = DEFAULT_TOLERANCE,
         "width": 0, "height": 0, "total_pixels": 0, "diff_pixels": 0,
         "diff_ratio": 0.0, "max_diff": 0, "mean_diff": 0.0,
         "tolerance": int(tolerance), "max_ratio": float(max_ratio),
-        "reason": "", "diff_image": "",
+        "reason": "", "diff_image": "", "masked_pixels": 0, "masks": [],
     }
     if not cand_path.is_file():
         result["reason"] = "缺少候选截图"
@@ -100,15 +132,38 @@ def compare_images(candidate, baseline, tolerance: int = DEFAULT_TOLERANCE,
     result["mean_diff"] = round(mean_sum / float(total), 4)
     cut = int(tolerance)
     mask = max_band.point(lambda v, _cut=cut: 255 if v > _cut else 0)
+    effective_total = total
+    if masks:
+        try:
+            from PIL import ImageDraw
+            covered = Image.new("L", a.size, 0)
+            cover_draw = ImageDraw.Draw(covered)
+            fill_draw = ImageDraw.Draw(mask)
+            for spec in masks:
+                rect = parse_mask(spec, a.size[0], a.size[1])
+                if rect is None:
+                    result["masks"].append({"spec": str(spec), "applied": False})
+                    continue
+                mx, my, mw, mh = rect
+                fill_draw.rectangle([mx, my, mx + mw - 1, my + mh - 1], fill=0)
+                cover_draw.rectangle([mx, my, mx + mw - 1, my + mh - 1], fill=255)
+                result["masks"].append({"spec": str(spec), "applied": True, "rect": [mx, my, mw, mh]})
+            result["masked_pixels"] = int(covered.histogram()[255])
+            effective_total = max(1, total - result["masked_pixels"])
+            covered.close()
+        except Exception:  # noqa: BLE001
+            pass
     diff_pixels = int(mask.histogram()[255])
     result["diff_pixels"] = diff_pixels
-    result["diff_ratio"] = round(diff_pixels / float(total), 6)
+    result["diff_ratio"] = round(diff_pixels / float(effective_total), 6)
     ok = result["diff_ratio"] <= float(max_ratio)
     result["ok"] = ok
     if ok:
         result["reason"] = "一致" if diff_pixels == 0 else f"在容忍范围内（差异 {result['diff_ratio'] * 100:.3f}%）"
+        if result["masked_pixels"]:
+            result["reason"] += f"（已忽略掩码区域 {result['masked_pixels']} 像素）"
     else:
-        result["reason"] = (f"差异超出阈值：差异像素 {diff_pixels}/{total}（{result['diff_ratio'] * 100:.3f}%），"
+        result["reason"] = (f"差异超出阈值：差异像素 {diff_pixels}/{effective_total}（{result['diff_ratio'] * 100:.3f}%），"
                             f"允许 <= {float(max_ratio) * 100:.3f}%，最大通道差 {result['max_diff']}")
     if diff_path is not None and diff_pixels > 0:
         out = Path(diff_path)
@@ -136,21 +191,73 @@ def _rel_pngs(folder: Path) -> list[str]:
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.png") if p.is_file())
 
 
+def _normalize_masks(masks) -> dict:
+    """把掩码配置归一化为 {相对路径或 *: [spec, ...]}（支持 dict、'rel=spec' 字符串列表或 (rel, spec) 元组列表）。"""
+    out: dict = {}
+    if not masks:
+        return out
+    if isinstance(masks, dict):
+        for rel, specs in masks.items():
+            key = str(rel).replace("\\", "/").lstrip("./") or "*"
+            items = specs if isinstance(specs, (list, tuple)) and not (len(specs) == 4 and all(isinstance(x, (int, float)) for x in specs)) else [specs]
+            for spec in items:
+                if isinstance(spec, (list, tuple)) and len(spec) == 4:
+                    out.setdefault(key, []).append(",".join(str(x) for x in spec))
+                elif str(spec).strip():
+                    out.setdefault(key, []).append(str(spec).strip())
+        return out
+    for item in masks:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            rel, spec = item
+            key = str(rel or "*").replace("\\", "/").lstrip("./") or "*"
+            if isinstance(spec, (list, tuple)) and len(spec) == 4:
+                out.setdefault(key, []).append(",".join(str(x) for x in spec))
+            else:
+                out.setdefault(key, []).append(str(spec))
+            continue
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        if "=" in raw:
+            rel, spec = raw.split("=", 1)
+            key = rel.strip().replace("\\", "/").lstrip("./") or "*"
+            out.setdefault(key, []).append(spec.strip())
+        else:
+            out.setdefault("*", []).append(raw)
+    return out
+
+
+def load_masks_config(baseline_root) -> dict:
+    """读取基线目录下的 masks.json（{相对路径: [矩形说明, ...]}）；不存在或格式错误时返回空字典。"""
+    path = Path(baseline_root) / "masks.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def compare_dirs(candidate_dir, baseline_dir, tolerance: int = DEFAULT_TOLERANCE,
                  max_ratio: float = DEFAULT_MAX_RATIO, report_dir=None,
-                 update: bool = False, only=None) -> dict:
-    """按基线目录中的全部 PNG 逐张比对（或 --update 时复制候选为基线）。"""
+                 update: bool = False, only=None, masks=None) -> dict:
+    """按基线目录中的全部 PNG 逐张比对（或 --update 时复制候选为基线）；masks 支持按路径忽略动态区域。"""
     _require_pil()
     cand_root = Path(candidate_dir)
     base_root = Path(baseline_dir)
     report_path = Path(report_dir) if report_dir else DEFAULT_REPORT_DIR
+    mask_map = _normalize_masks(load_masks_config(base_root))
+    for key, specs in _normalize_masks(masks).items():
+        mask_map.setdefault(key, []).extend(specs)
     only_set = None
     if only:
         only_set = {str(x).replace("\\", "/").lstrip("./") for x in only if str(x).strip()}
     report = {"ok": True, "mode": "update" if update else "compare",
               "candidate_dir": str(cand_root), "baseline_dir": str(base_root),
               "tolerance": int(tolerance), "max_ratio": float(max_ratio),
-              "results": [], "missing": [], "updated": [], "skipped": []}
+              "results": [], "missing": [], "updated": [], "skipped": [],
+              "masks": {k: list(v) for k, v in mask_map.items()}}
 
     if update:
         names = _rel_pngs(cand_root)
@@ -180,7 +287,13 @@ def compare_dirs(candidate_dir, baseline_dir, tolerance: int = DEFAULT_TOLERANCE
         cand = cand_root / rel
         base = base_root / rel
         diff_out = report_path / (rel[:-4] + ".diff.png") if rel.lower().endswith(".png") else report_path / (rel + ".diff.png")
-        row = compare_images(cand, base, tolerance=tolerance, max_ratio=max_ratio, diff_path=diff_out)
+        rel_masks = []
+        if "*" in mask_map:
+            rel_masks.extend(mask_map["*"])
+        if rel in mask_map:
+            rel_masks.extend(mask_map[rel])
+        row = compare_images(cand, base, tolerance=tolerance, max_ratio=max_ratio, diff_path=diff_out,
+                             masks=rel_masks or None)
         row["name"] = rel
         if not row["ok"] and row["reason"] == "缺少候选截图":
             report["missing"].append(rel)
@@ -241,6 +354,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--report-dir", default=str(DEFAULT_REPORT_DIR), help="差异高亮图输出目录")
         p.add_argument("--report-json", default="", help="JSON 报告输出路径")
         p.add_argument("--only", action="append", default=None, help="仅比对/更新指定相对路径（可重复）")
+        p.add_argument("--mask", action="append", default=None, metavar="REL=x,y,w,h",
+                       help="忽略动态区域（可重复；REL 为相对路径或 *；坐标支持像素或百分比）")
         p.add_argument("--verbose", action="store_true")
     return ap
 
@@ -256,7 +371,7 @@ def main(argv=None) -> int:
     try:
         report = compare_dirs(args.candidate, args.baseline, tolerance=args.tolerance,
                               max_ratio=args.max_ratio, report_dir=args.report_dir,
-                              update=update, only=args.only)
+                              update=update, only=args.only, masks=args.mask)
     except Exception as exc:  # noqa: BLE001
         print(f"[visual] 运行失败：{exc}", file=sys.stderr)
         return 2

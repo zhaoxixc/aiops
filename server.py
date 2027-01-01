@@ -789,6 +789,73 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"ok": False, "error": f"还原数据备份失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/data/restore/preview":
+                body = self._read_json()
+                try:
+                    preview = data_backup.preview_restore(str(body.get("name") or ""))
+                    self._send_json({"ok": True, "preview": preview})
+                except FileNotFoundError:
+                    self._send_json({"ok": False, "error": "备份文件不存在"}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"读取还原差异失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/data/backups/export":
+                body = self._read_json()
+                try:
+                    info = data_backup.export_backup(str(body.get("name") or ""), str(body.get("target") or ""))
+                    self._send_json({"ok": True, "export": info})
+                except FileNotFoundError:
+                    self._send_json({"ok": False, "error": "备份文件不存在"}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"导出数据备份失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/data/backup/import":
+                body = self._read_json()
+                try:
+                    info = data_backup.import_backup(str(body.get("source") or ""), str(body.get("label") or "import"))
+                    self._send_json({"ok": True, "backup": info,
+                                     **{k: v for k, v in data_backup.list_backups().items() if k != "dir"}})
+                except FileNotFoundError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"导入数据备份失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/data/backup/upload":
+                body = self._read_json()
+                try:
+                    raw = body.get("data")
+                    raw = raw if isinstance(raw, str) else ""
+                    if "," in raw[:80] and raw.lstrip().startswith("data:"):
+                        raw = raw.split(",", 1)[1]
+                    try:
+                        blob = base64.b64decode(raw, validate=True)
+                    except Exception:  # noqa: BLE001
+                        raise ValueError("上传的备份文件内容不是有效的 Base64") from None
+                    if len(blob) > 20 * 1024 * 1024:
+                        raise ValueError("Web 端上传备份上限 20 MB，较大的备份请使用桌面端「导入备份…」")
+                    info = data_backup.import_uploaded_backup(str(body.get("filename") or ""), blob,
+                                                              str(body.get("label") or "import"))
+                    self._send_json({"ok": True, "backup": info,
+                                     **{k: v for k, v in data_backup.list_backups().items() if k != "dir"}})
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"导入上传的数据备份失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/data/backups/delete":
+                body = self._read_json()
+                try:
+                    info = data_backup.delete_backup(str(body.get("name") or ""))
+                    self._send_json({"ok": True, "deleted": info,
+                                     **{k: v for k, v in data_backup.list_backups().items() if k != "dir"}})
+                except FileNotFoundError:
+                    self._send_json({"ok": False, "error": "备份文件不存在"}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"删除数据备份失败：{secret.redact_text(str(exc))}"}, 400)
             elif path == "/api/remote/security":
                 body = self._read_json()
                 try:
@@ -2181,6 +2248,21 @@ def main() -> None:
 
             threading.Thread(target=watch_parent, daemon=True).start()
     _print_banner(display_url)
+    # v3.0.58：后台周期执行到期的自动数据备份与审计锚点导出（默认每 5 分钟检查一次，可由 ITEXE_MAINTENANCE_TICK_SEC 调整）
+    try:
+        tick_sec = max(30, int(os.environ.get("ITEXE_MAINTENANCE_TICK_SEC", "300")))
+    except (TypeError, ValueError):
+        tick_sec = 300
+
+    def periodic_maintenance():
+        while True:
+            time.sleep(tick_sec)
+            try:
+                maintenance.run_due_tasks()
+            except Exception:  # noqa: BLE001
+                pass
+
+    threading.Thread(target=periodic_maintenance, daemon=True).start()
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(display_url)).start()
     try:

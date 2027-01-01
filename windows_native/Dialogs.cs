@@ -316,15 +316,16 @@ namespace WindowsAIAssistant.Native
 
                 var noteBox = new RoundedFrame
                 {
-                    Dock = DockStyle.Fill, BackColor = Theme.Background, FillColor = Color.FromArgb(241, 248, 243),
-                    BorderColor = Color.FromArgb(214, 232, 221), Radius = 12f, Padding = new Padding(12, 5, 12, 5),
+                    // v3.0.58 视觉精细度：说明条改用主题语义 token（此前硬编码浅绿底在黑夜主题下配浅色文字对比度不足）
+                    Dock = DockStyle.Fill, BackColor = Theme.Background, FillColor = Theme.SuccessBg,
+                    BorderColor = Theme.SuccessBorder, Radius = 12f, Padding = new Padding(12, 5, 12, 5),
                     Margin = new Padding(0)
                 };
                 var note = new Label
                 {
                     Text = "保留策略保存后用于预览、清理与下次启动自动清理；待确认、执行中、还原中方案的执行前快照始终保留。清理仅影响临时文件、旧截图、主机信息报告、旧备份和运行日志（仅轮转，不删除日志内容），不会改动会话、导出报告、修改方案等业务数据。",
-                    Dock = DockStyle.Fill, Font = Theme.Small, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleLeft,
-                    AutoEllipsis = false, UseMnemonic = false, BackColor = Color.FromArgb(241, 248, 243)
+                    Dock = DockStyle.Fill, Font = Theme.Small, ForeColor = Theme.TextSecondary, TextAlign = ContentAlignment.MiddleLeft,
+                    AutoEllipsis = false, UseMnemonic = false, BackColor = Theme.SuccessBg
                 };
                 noteBox.Controls.Add(note);
                 Place(layout, 8, noteBox);
@@ -462,7 +463,63 @@ namespace WindowsAIAssistant.Native
             }
         }
 
-        // v3.0.58 第 3 项：数据备份与还原弹窗（备份列表 / 立即备份 / 校验还原确认 / 自动备份设置）
+        private static string BackupLabelChip(string label, out int kind)
+        {
+            string raw = (label ?? "").Trim().ToLowerInvariant();
+            if (raw == "manual") { kind = 1; return "手动"; }
+            if (raw == "auto") { kind = 2; return "自动"; }
+            if (raw == "import") { kind = 3; return "导入"; }
+            if (raw == "pre-restore") { kind = 4; return "还原前"; }
+            if (raw.Length == 0) { kind = 0; return ""; }
+            kind = 4;
+            return raw.Length > 12 ? raw.Substring(0, 12) : raw;
+        }
+
+        private static string BackupAutoText(Dictionary<string, object> auto)
+        {
+            if (auto == null || auto.Count == 0) return "";
+            double hoursRaw = Num(auto, "interval_hours");
+            if (hoursRaw <= 0) return "自动备份：已关闭（间隔为 0）";
+            if (!J.Bool(auto, "enabled", true)) return "自动备份：已关闭";
+            string hoursText = Math.Abs(hoursRaw - Math.Round(hoursRaw)) < 0.001
+                ? ((int)Math.Round(hoursRaw)).ToString(CultureInfo.InvariantCulture)
+                : hoursRaw.ToString("0.#", CultureInfo.InvariantCulture);
+            int remain = J.Int(auto, "hours_remaining", 0);
+            string when = remain <= 0 ? "即将执行" : "下次约 " + remain + " 小时后";
+            return "自动备份：已开启 · 每 " + hoursText + " 小时（" + when + "）";
+        }
+
+        private static string BackupPreviewMessage(Dictionary<string, object> pv, Dictionary<string, object> item)
+        {
+            string name = J.Str(item, "name");
+            int added = J.Int(pv, "added_count"), modified = J.Int(pv, "modified_count");
+            int untouched = J.Int(pv, "untouched_count"), same = J.Int(pv, "unchanged");
+            var lines = new List<string>();
+            foreach (var raw in J.List(pv, "modified"))
+            {
+                if (lines.Count >= 5) break;
+                lines.Add("  · 更新 " + J.Str(J.Obj(raw), "path"));
+            }
+            foreach (var raw in J.List(pv, "added"))
+            {
+                if (lines.Count >= 8) break;
+                lines.Add("  · 新增 " + J.Str(J.Obj(raw), "path"));
+            }
+            string text = "将使用数据备份「" + name + "」（创建时间 " + J.Str(item, "created_at", "-") + "，" + J.Int(item, "files")
+                + " 个文件）还原当前数据目录。\n\n"
+                + "差异预览：将更新 " + modified + " 个文件、新增 " + added + " 个文件、保持不变 " + same + " 个；当前另有 "
+                + untouched + " 个不在备份中的文件不会被删除。\n";
+            if (lines.Count > 0)
+            {
+                text += String.Join("\n", lines.ToArray());
+                if (modified + added > lines.Count) text += "\n  … 等共 " + (modified + added) + " 个文件";
+                text += "\n";
+            }
+            text += "\n还原前会自动创建一份 pre-restore 安全备份；是否确认还原？";
+            return text;
+        }
+
+        // v3.0.58 第 3 项 / 增强：数据备份与还原弹窗（卡片列表与标签胶囊 / 空状态 / 立即备份 / 导出导入 / 删除 / 差异预览还原 / 自动备份设置）
         private async void OpenDataBackups(IWin32Window owner = null)
         {
             Dictionary<string, object> listed = null, maint = null;
@@ -471,21 +528,47 @@ namespace WindowsAIAssistant.Native
             var backups = new List<Dictionary<string, object>>();
             foreach (var b in J.List(listed, "backups")) backups.Add(J.Obj(b));
             var policy = J.Map(maint, "policy");
-            using (var dlg = SurfaceDialog("数据备份与还原", 760, 560, 420))
+            using (var dlg = SurfaceDialog("数据备份与还原", 760, 580, 420))
             {
-                // v3.0.58 修复：行高与控件对应——描述 24 / 列表拉伸 -100 / 说明 40 / 自动备份行 34 / 结果 22 / 操作按钮 40，避免底部按钮被压缩裁切
-                var layout = Stack(24, 6, -100, 6, 40, 8, 34, 6, 22, 6, 40);
+                // 行高：描述 24 / 搜索筛选 34 / 列表拉伸 -100 / 说明与自动状态 56 / 自动备份行 34 / 结果 22 / 辅助操作 40 / 主操作 40（加载时还会按内容自适应）
+                var layout = Stack(24, 6, 34, 6, -100, 6, 56, 8, 34, 6, 22, 6, 40, 6, 40);
                 var hero = DialogHero("备", "数据备份与还原", "对 data 目录做 ZIP 备份（清单 + 逐文件 SHA256）；还原前自动创建安全备份，还原后重建数据库索引并校验审计链");
                 Place(layout, 0, hero);
-                var listBox = new ListBox
+                var searchBox = new TextBox
                 {
-                    Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Font = Theme.Small, ForeColor = Theme.Ink,
-                    BackColor = Theme.White, AccessibleName = "数据备份列表", IntegralHeight = false, ItemHeight = 24
+                    Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Font = Theme.Normal,
+                    BackColor = Theme.White, ForeColor = Theme.Ink, AccessibleName = "搜索数据备份", Margin = new Padding(0)
                 };
-                Place(layout, 2, DialogCard(listBox, 10));
-                var info = DialogText("");
-                info.Font = Theme.Small;
-                Place(layout, 4, info);
+                Control searchShell = InputShell(searchBox, 32);
+                searchShell.Dock = DockStyle.Fill;
+                searchShell.Margin = new Padding(0, 0, 8, 0);
+                var filterKind = new ComboBox
+                {
+                    Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Normal,
+                    AccessibleName = "数据备份筛选"
+                };
+                filterKind.Items.AddRange(new object[] { "全部备份", "手动备份", "自动备份", "导入备份", "还原前备份", "校验失败" });
+                filterKind.SelectedIndex = 0;
+                var filterRow = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Background,
+                    Margin = new Padding(0), Padding = new Padding(0)
+                };
+                filterRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                filterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                filterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+                filterRow.Controls.Add(searchShell, 0, 0);
+                filterRow.Controls.Add(filterKind, 1, 0);
+                Place(layout, 2, filterRow);
+                var backupPanel = new DataBackupPanel();
+                backupPanel.List.AccessibleName = "数据备份列表";
+                Place(layout, 4, DialogCard(backupPanel, 10));
+                var info = new Label
+                {
+                    Text = "", Dock = DockStyle.Fill, Font = Theme.Small, ForeColor = Theme.Muted,
+                    TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = false, UseMnemonic = false, BackColor = Theme.Background
+                };
+                Place(layout, 6, info);
 
                 var autoToggle = new ToggleCheckBox { Text = "启用自动备份", AccessibleName = "启用自动备份", Dock = DockStyle.Fill, Margin = new Padding(0) };
                 autoToggle.Checked = J.Int(policy, "data_backup_enabled", 1) == 1;
@@ -512,37 +595,94 @@ namespace WindowsAIAssistant.Native
                 autoRow.Controls.Add(intervalShell, 2, 0);
                 saveAuto.Dock = DockStyle.Fill; saveAuto.Margin = new Padding(0, 1, 0, 1);
                 autoRow.Controls.Add(saveAuto, 3, 0);
-                Place(layout, 6, autoRow);
+                Place(layout, 8, autoRow);
 
                 var result = DialogText("");
-                Place(layout, 8, result);
+                Place(layout, 10, result);
+
+                var importBtn = Btn("导入备份…", null);
+                var exportBtn = Btn("导出所选…", null);
+                var deleteBtn = Btn("删除所选", null);
+                Place(layout, 12, DialogActionGroup(false, importBtn, exportBtn, deleteBtn));
 
                 var refreshBtn = Btn("刷新", null);
                 var backupBtn = Btn("立即备份", null, true);
                 var restoreBtn = Btn("还原所选", null);
                 var close = Btn("关闭", (s, e) => dlg.Close());
-                Place(layout, 10, DialogActions(refreshBtn, backupBtn, restoreBtn, close));
+                Place(layout, 14, DialogActions(refreshBtn, backupBtn, restoreBtn, close));
 
+                bool busy = false;
+                var visible = new List<Dictionary<string, object>>();
+                Action updateButtons = delegate
+                {
+                    int idx = backupPanel.List.SelectedIndex;
+                    bool has = idx >= 0 && idx < visible.Count;
+                    bool valid = has && J.Bool(visible[idx], "valid", true);
+                    restoreBtn.Enabled = !busy && has && valid;
+                    exportBtn.Enabled = !busy && has;
+                    deleteBtn.Enabled = !busy && has;
+                    refreshBtn.Enabled = !busy;
+                    backupBtn.Enabled = !busy;
+                    importBtn.Enabled = !busy;
+                };
+                Action<string> selectByName = delegate(string name)
+                {
+                    if (String.IsNullOrEmpty(name)) return;
+                    for (int i = 0; i < backupPanel.List.Items.Count; i++)
+                    {
+                        DataBackupListItem it = backupPanel.List.Items[i] as DataBackupListItem;
+                        if (it != null && it.Name == name) { backupPanel.List.SelectedIndex = i; break; }
+                    }
+                };
                 Action renderList = delegate
                 {
-                    int selected = listBox.SelectedIndex;
-                    listBox.BeginUpdate();
-                    listBox.Items.Clear();
+                    string keyword = (searchBox.Text ?? "").Trim().ToLowerInvariant();
+                    int filter = filterKind.SelectedIndex;
+                    var entries = new List<DataBackupListItem>();
+                    visible.Clear();
                     foreach (var b in backups)
                     {
-                        string line = J.Str(b, "name") + "  ·  " + J.Str(b, "created_at") + "  ·  " + J.Int(b, "files")
-                            + " 个文件  ·  " + SizeText(Num(b, "bytes"))
-                            + (J.Bool(b, "valid", true) ? "" : "  ·  清单校验失败")
-                            + (J.Str(b, "label").Length > 0 ? "  ·  " + J.Str(b, "label") : "");
-                        listBox.Items.Add(line);
+                        string name = J.Str(b, "name");
+                        string label = J.Str(b, "label").ToLowerInvariant();
+                        bool validItem = J.Bool(b, "valid", true);
+                        if (filter == 1 && label != "manual") continue;
+                        else if (filter == 2 && label != "auto") continue;
+                        else if (filter == 3 && label != "import") continue;
+                        else if (filter == 4 && label != "pre-restore") continue;
+                        else if (filter == 5 && validItem) continue;
+                        if (keyword.Length > 0)
+                        {
+                            string hay = (name + " " + label + " " + J.Str(b, "created_at") + " " + J.Str(b, "modified_at")).ToLowerInvariant();
+                            if (hay.IndexOf(keyword, StringComparison.Ordinal) < 0) continue;
+                        }
+                        visible.Add(b);
+                        var it = new DataBackupListItem();
+                        it.Name = name;
+                        it.Valid = validItem;
+                        string created = J.Str(b, "created_at");
+                        if (created.Length == 0) created = J.Str(b, "modified_at");
+                        it.Meta = (created.Length > 0 ? "创建 " + created + "  ·  " : "") + J.Int(b, "files")
+                            + " 个文件  ·  " + SizeText(Num(b, "bytes"));
+                        int kind;
+                        it.Chip = BackupLabelChip(J.Str(b, "label"), out kind);
+                        it.Kind = kind;
+                        entries.Add(it);
                     }
-                    if (listBox.Items.Count > 0) listBox.SelectedIndex = Math.Max(0, Math.Min(listBox.Items.Count - 1, selected < 0 ? 0 : selected));
-                    listBox.EndUpdate();
+                    backupPanel.EmptyTitle = backups.Count == 0 ? "暂无数据备份" : "没有匹配的数据备份";
+                    backupPanel.EmptyHint = backups.Count == 0 ? "点击「立即备份」创建第一份数据备份，或点击「导入备份…」导入外部 ZIP" : "请调整搜索关键词或筛选条件";
+                    backupPanel.SetEntries(entries);
                     string keep = J.Int(listed, "keep", 20).ToString(CultureInfo.InvariantCulture);
-                    info.Text = "共 " + backups.Count + " 份数据备份（保留最近 " + keep + " 份，目录：data/data_backups）；备份内容含配置文件、操作记录、"
-                        + "对话历史、笔记、设备历史、审计锚点与数据库索引，不含日志 / 截图 / 缓存。";
-                    restoreBtn.Enabled = backups.Count > 0;
+                    string autoText = BackupAutoText(J.Map(listed, "auto"));
+                    info.Text = "共 " + backups.Count + " 份数据备份"
+                        + (visible.Count != backups.Count ? "（当前显示 " + visible.Count + " 份）" : "")
+                        + "（保留最近 " + keep + " 份，目录：data/data_backups）"
+                        + (autoText.Length > 0 ? " · " + autoText : "") + "\n"
+                        + "备份含配置、操作记录、历史、笔记、设备历史、审计锚点与数据库索引；还原只覆盖备份内文件，当前多余文件不变。";
+                    updateButtons();
                 };
+                backupPanel.List.SelectedIndexChanged += delegate { updateButtons(); };
+                searchBox.TextChanged += delegate { renderList(); };
+                filterKind.SelectedIndexChanged += delegate { renderList(); };
                 renderList();
 
                 Func<Task> reload = async delegate
@@ -555,14 +695,14 @@ namespace WindowsAIAssistant.Native
                 };
                 refreshBtn.Click += async delegate
                 {
-                    refreshBtn.Enabled = false;
+                    busy = true; updateButtons();
                     try { await reload(); result.ForeColor = Theme.Muted; result.Text = "已刷新数据备份列表"; }
                     catch (Exception ex) { result.ForeColor = Theme.Red; result.Text = "读取数据备份列表失败：" + ex.Message; }
-                    finally { if (!dlg.IsDisposed) refreshBtn.Enabled = true; }
+                    finally { if (!dlg.IsDisposed) { busy = false; updateButtons(); } }
                 };
                 backupBtn.Click += async delegate
                 {
-                    backupBtn.Enabled = false; restoreBtn.Enabled = false;
+                    busy = true; updateButtons();
                     result.ForeColor = Theme.Muted; result.Text = "正在创建数据备份…";
                     try
                     {
@@ -571,29 +711,47 @@ namespace WindowsAIAssistant.Native
                         var infoB = J.Map(r, "backup");
                         await reload();
                         if (dlg.IsDisposed) return;
+                        selectByName(J.Str(infoB, "name"));
                         result.ForeColor = Theme.Green;
                         result.Text = "已创建数据备份：" + J.Str(infoB, "name") + "（" + J.Int(infoB, "files") + " 个文件，"
                             + SizeText(Num(infoB, "bytes")) + "）";
+                        AppToast.Success(dlg, "数据备份已创建");
                     }
                     catch (Exception ex)
                     {
-                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "创建数据备份失败：" + ex.Message; }
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "创建数据备份失败：" + ex.Message; AppToast.Error(dlg, "创建数据备份失败"); }
                     }
-                    finally { if (!dlg.IsDisposed) { backupBtn.Enabled = true; restoreBtn.Enabled = backups.Count > 0; } }
+                    finally { if (!dlg.IsDisposed) { busy = false; updateButtons(); } }
                 };
                 restoreBtn.Click += async delegate
                 {
-                    int idx = listBox.SelectedIndex;
-                    if (idx < 0 || idx >= backups.Count) { result.ForeColor = Theme.Red; result.Text = "请先在列表中选择要还原的数据备份"; return; }
-                    var item = backups[idx]; string name = J.Str(item, "name");
-                    string msg = "将使用数据备份「" + name + "」（创建时间 " + J.Str(item, "created_at") + "，" + J.Int(item, "files")
-                        + " 个文件）还原当前数据目录。\n\n还原会覆盖同名配置文件、操作记录、对话历史、笔记、数据库索引等；还原前会自动创建一份 pre-restore 安全备份。\n是否确认还原？";
+                    int idx = backupPanel.List.SelectedIndex;
+                    if (idx < 0 || idx >= visible.Count) { result.ForeColor = Theme.Red; result.Text = "请先在列表中选择要还原的数据备份"; return; }
+                    var item = visible[idx]; string name = J.Str(item, "name");
+                    if (!J.Bool(item, "valid", true)) { result.ForeColor = Theme.Red; result.Text = "所选备份清单校验失败，无法还原"; return; }
+                    busy = true; updateButtons();
+                    result.ForeColor = Theme.Muted; result.Text = "正在分析还原差异…";
+                    Dictionary<string, object> pv = null;
+                    try
+                    {
+                        var pr = await backend.Post("api/data/restore/preview", J.Make("name", name));
+                        if (dlg.IsDisposed) return;
+                        pv = J.Map(pr, "preview");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { busy = false; updateButtons(); result.ForeColor = Theme.Red; result.Text = "读取还原差异失败：" + ex.Message; }
+                        return;
+                    }
+                    if (dlg.IsDisposed) return;
+                    busy = false; updateButtons();
+                    string msg = BackupPreviewMessage(pv, item);
                     if (ShowNotice(dlg, "还原数据备份", msg, "确认还原", true, true) != DialogResult.Yes)
                     {
                         result.ForeColor = Theme.Muted; result.Text = "已取消还原";
                         return;
                     }
-                    backupBtn.Enabled = false; restoreBtn.Enabled = false;
+                    busy = true; updateButtons();
                     result.ForeColor = Theme.Muted; result.Text = "正在校验并还原数据备份…";
                     try
                     {
@@ -605,20 +763,118 @@ namespace WindowsAIAssistant.Native
                         result.ForeColor = Theme.Green;
                         result.Text = "还原完成：" + J.Int(res, "restored") + " 个文件；安全备份 " + J.Str(res, "safety_backup", "无")
                             + "；审计链校验 " + (J.Bool(integ, "ok") ? "通过" : "需检查") + "（" + J.Int(integ, "checked") + " 条）";
+                        AppToast.Success(dlg, "数据备份已还原");
                         Observe(RefreshFixes(false)); Observe(RefreshDevices(false));
                     }
                     catch (Exception ex)
                     {
-                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "还原数据备份失败：" + ex.Message; }
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "还原数据备份失败：" + ex.Message; AppToast.Error(dlg, "还原数据备份失败"); }
                     }
-                    finally { if (!dlg.IsDisposed) { backupBtn.Enabled = true; restoreBtn.Enabled = backups.Count > 0; } }
+                    finally { if (!dlg.IsDisposed) { busy = false; updateButtons(); } }
+                };
+                importBtn.Click += async delegate
+                {
+                    string source = null;
+                    using (var ofd = new OpenFileDialog())
+                    {
+                        ofd.Title = "导入数据备份";
+                        ofd.Filter = "数据备份 ZIP (*.zip)|*.zip|所有文件 (*.*)|*.*";
+                        ofd.CheckFileExists = true;
+                        ofd.Multiselect = false;
+                        if (ofd.ShowDialog(dlg) != DialogResult.OK) return;
+                        source = ofd.FileName;
+                    }
+                    busy = true; updateButtons();
+                    result.ForeColor = Theme.Muted; result.Text = "正在校验并导入数据备份…";
+                    try
+                    {
+                        var r = await backend.Post("api/data/backup/import", J.Make("source", source, "label", "import"));
+                        if (dlg.IsDisposed) return;
+                        var infoB = J.Map(r, "backup");
+                        await reload();
+                        if (dlg.IsDisposed) return;
+                        selectByName(J.Str(infoB, "name"));
+                        result.ForeColor = Theme.Green;
+                        result.Text = "已导入数据备份：" + J.Str(infoB, "name") + "（" + J.Int(infoB, "files") + " 个文件，"
+                            + SizeText(Num(infoB, "bytes")) + "）";
+                        AppToast.Success(dlg, "数据备份已导入");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "导入数据备份失败：" + ex.Message; AppToast.Error(dlg, "导入数据备份失败"); }
+                    }
+                    finally { if (!dlg.IsDisposed) { busy = false; updateButtons(); } }
+                };
+                exportBtn.Click += async delegate
+                {
+                    int idx = backupPanel.List.SelectedIndex;
+                    if (idx < 0 || idx >= visible.Count) { result.ForeColor = Theme.Red; result.Text = "请先在列表中选择要导出的数据备份"; return; }
+                    string name = J.Str(visible[idx], "name");
+                    string target = null;
+                    using (var sfd = new SaveFileDialog())
+                    {
+                        sfd.Title = "导出数据备份";
+                        sfd.Filter = "数据备份 ZIP (*.zip)|*.zip|所有文件 (*.*)|*.*";
+                        sfd.FileName = name;
+                        sfd.DefaultExt = "zip";
+                        sfd.AddExtension = true;
+                        sfd.OverwritePrompt = true;
+                        if (sfd.ShowDialog(dlg) != DialogResult.OK) return;
+                        target = sfd.FileName;
+                    }
+                    busy = true; updateButtons();
+                    result.ForeColor = Theme.Muted; result.Text = "正在导出数据备份…";
+                    try
+                    {
+                        var r = await backend.Post("api/data/backups/export", J.Make("name", name, "target", target));
+                        if (dlg.IsDisposed) return;
+                        var ex = J.Map(r, "export");
+                        result.ForeColor = Theme.Green;
+                        result.Text = "已导出数据备份到：" + J.Str(ex, "target", target) + "（" + SizeText(Num(ex, "bytes")) + "）";
+                        AppToast.Success(dlg, "数据备份已导出");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "导出数据备份失败：" + ex.Message; AppToast.Error(dlg, "导出数据备份失败"); }
+                    }
+                    finally { if (!dlg.IsDisposed) { busy = false; updateButtons(); } }
+                };
+                deleteBtn.Click += async delegate
+                {
+                    int idx = backupPanel.List.SelectedIndex;
+                    if (idx < 0 || idx >= visible.Count) { result.ForeColor = Theme.Red; result.Text = "请先在列表中选择要删除的数据备份"; return; }
+                    string name = J.Str(visible[idx], "name");
+                    string msg = "将永久删除数据备份「" + name + "」（" + J.Int(visible[idx], "files") + " 个文件，"
+                        + SizeText(Num(visible[idx], "bytes")) + "）。\n\n删除后无法恢复；如需保留请先使用「导出所选…」保存到其他位置。\n是否确认删除？";
+                    if (ShowNotice(dlg, "删除数据备份", msg, "删除备份", true, true) != DialogResult.Yes)
+                    {
+                        result.ForeColor = Theme.Muted; result.Text = "已取消删除";
+                        return;
+                    }
+                    busy = true; updateButtons();
+                    result.ForeColor = Theme.Muted; result.Text = "正在删除数据备份…";
+                    try
+                    {
+                        await backend.Post("api/data/backups/delete", J.Make("name", name));
+                        if (dlg.IsDisposed) return;
+                        await reload();
+                        if (dlg.IsDisposed) return;
+                        result.ForeColor = Theme.Green;
+                        result.Text = "已删除数据备份：" + name;
+                        AppToast.Success(dlg, "数据备份已删除");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "删除数据备份失败：" + ex.Message; AppToast.Error(dlg, "删除数据备份失败"); }
+                    }
+                    finally { if (!dlg.IsDisposed) { busy = false; updateButtons(); } }
                 };
                 saveAuto.Click += async delegate
                 {
                     string error;
                     decimal hours = ReadNumber(intervalBox, "自动备份间隔（小时）", 0m, 720m, 0, out error);
                     if (error != null) { result.ForeColor = Theme.Red; result.Text = error; return; }
-                    saveAuto.Enabled = false;
+                    busy = true; updateButtons(); saveAuto.Enabled = false;
                     try
                     {
                         var r = await backend.Post("api/maintenance/policy",
@@ -627,14 +883,17 @@ namespace WindowsAIAssistant.Native
                         var saved = J.Map(r, "policy");
                         autoToggle.Checked = J.Int(saved, "data_backup_enabled", autoToggle.Checked ? 1 : 0) == 1;
                         intervalBox.Text = J.Int(saved, "data_backup_interval_hours", (int)hours).ToString(CultureInfo.InvariantCulture);
+                        await reload();
+                        if (dlg.IsDisposed) return;
                         result.ForeColor = Theme.Green;
                         result.Text = "自动备份设置已保存：" + (autoToggle.Checked ? "每 " + intervalBox.Text + " 小时自动备份一次" : "已关闭自动备份");
+                        AppToast.Success(dlg, "自动备份设置已保存");
                     }
                     catch (Exception ex)
                     {
-                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "保存自动备份设置失败：" + ex.Message; }
+                        if (!dlg.IsDisposed) { result.ForeColor = Theme.Red; result.Text = "保存自动备份设置失败：" + ex.Message; AppToast.Error(dlg, "保存自动备份设置失败"); }
                     }
-                    finally { if (!dlg.IsDisposed) saveAuto.Enabled = true; }
+                    finally { if (!dlg.IsDisposed) { busy = false; saveAuto.Enabled = true; updateButtons(); } }
                 };
                 dlg.CancelButton = close;
                 dlg.Controls.Add(layout);
