@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  ITEXE_NO_ELEVATE: "1"
+
+jobs:
+  static:
+    name: 静态检查（编码 / C# 5 / JSON / 版本与发布元数据）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 运行 static 层
+        run: python -X utf8 tools/ci.py --layer static
+
+  unit-backend:
+    name: 单元与后端回归（安全 / 数据可靠性 / 性能 / HTTP / 远程协助）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 运行 unit + backend 层
+        run: python -X utf8 tools/ci.py --layer unit backend --strict
+        timeout-minutes: 30
+
+  native:
+    name: 原生管理端（C# 构建 + dialogs / functional 回归）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 运行 native 层
+        run: python -X utf8 tools/ci.py --layer native
+        timeout-minutes: 30
+
+  gui-versions:
+    name: 桌面端 / 版本回归（需要 dist 发布产物，缺失时跳过）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 运行 gui + versions 层
+        run: python -X utf8 tools/ci.py --layer gui versions
+        timeout-minutes: 60
+
+  webview2:
+    name: WebView2 管理端端到端（需要 dist/WebView2管理端，缺失时跳过）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 运行 webview2 层
+        run: python -X utf8 tools/ci.py --layer webview2
+        timeout-minutes: 45

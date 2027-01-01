@@ -25,6 +25,7 @@
     sshTransfer: null,
     fixes: [],
     lastFixesJson: '',
+    lastFixRevision: '',
     fixStatusMap: {},
     devices: [],
     groups: [],
@@ -1916,7 +1917,13 @@
 
   async function refreshFixes(force) {
     try {
-      const r = await api('/api/fixes');
+      // v3.0.58：优先携带上次 revision 条件轮询，未变化时服务端只返回 unchanged 小响应
+      const path = (!force && state.lastFixRevision)
+        ? '/api/fixes?since=' + encodeURIComponent(state.lastFixRevision)
+        : '/api/fixes';
+      const r = await api(path);
+      if (r && r.revision) state.lastFixRevision = r.revision;
+      if (!force && r && r.unchanged) return;
       const fixes = (r && r.fixes) || [];
       const js = JSON.stringify(fixes);
       if (!force && js === state.lastFixesJson) return;

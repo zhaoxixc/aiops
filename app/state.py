@@ -11,7 +11,7 @@ import uuid
 from typing import Any
 
 from . import DEFAULT_USER_AGENT
-from .secret import API_KEY_MASK, is_protected, mask_key, protect_text, unprotect_text
+from .secret import API_KEY_MASK, clear_secret_cache, is_protected, mask_key, protect_text, unprotect_text
 from .util import DATA_DIR, file_signature, load_json, save_json, now_str, new_id
 
 _lock = threading.RLock()
@@ -25,7 +25,7 @@ REPORT_PATH = DATA_DIR / "report.json"
 # 当前对话的会话标识（用于模型网关的 prompt_cache_key / X-Session-Id 会话保持与提示词缓存）
 SESSION_PATH = DATA_DIR / "session.json"
 SCHEMA_PATH = DATA_DIR / "data_schema.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
@@ -169,6 +169,10 @@ def _encrypt_config_for_disk(result: dict) -> dict:
 
 def _save_config_unlocked(result: dict) -> None:
     save_json(CONFIG_PATH, _encrypt_config_for_disk(result))
+    try:
+        clear_secret_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def public_config(cfg: dict | None = None) -> dict:
@@ -285,6 +289,7 @@ DEVICE_HISTORY_DIR = DATA_DIR / "device_history"
 DEVICE_SESSION_PATH = DATA_DIR / "device_sessions.json"
 _history_cache: dict[str, list] = {}
 _history_sig: dict[str, tuple | None] = {}
+_display_cache: dict[str, tuple] = {}
 
 
 def normalize_device_id(device_id: Any = None) -> str:
@@ -338,6 +343,7 @@ def _save_history_locked(history: list, device_id: str = "local") -> None:
         os.replace(tmp, path)
         _history_cache[did] = list(history)
         _history_sig[did] = _history_file_sig(did)
+        _display_cache.pop(did, None)
     except Exception:
         _history_cache.pop(did, None)
         _history_sig.pop(did, None)
@@ -469,6 +475,7 @@ def remove_device_history(device_id: str) -> None:
         path = _device_history_path(did)
         _history_cache.pop(did, None)
         _history_sig.pop(did, None)
+        _display_cache.pop(did, None)
         try:
             path.unlink(missing_ok=True)
         except OSError:
@@ -566,43 +573,77 @@ def reset_session_id(device_id: str = "local") -> str:
         return sid
 
 
-def get_display_history(limit: int = 200, device_id: str = "local") -> dict:
-    """返回指定主机可在界面恢复展示的对话（仅用户/助手文本，不含工具消息与大段文档注入）。"""
+def _history_revision(hist: list) -> str:
+    raw = json.dumps(hist, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _display_projection(did: str) -> dict:
+    """按文件签名缓存对话展示投影（仅 user/assistant 文本），避免每次请求重复扫描大历史。"""
+    sig = _history_file_sig(did)
+    cached = _display_cache.get(did)
+    if cached is not None and cached[0] == sig and sig is not None:
+        return cached[1]
+    hist = _history_read_locked(did)
+    items: list[dict] = []
+    total = 0
+    for msg in hist:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = msg.get("content")
+        text = ""
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            parts_text = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    parts_text.append(str(part.get("text") or ""))
+            text = "\n".join(parts_text)
+        text = text.strip()
+        if not text or text.startswith("（系统提示：上面工具获取的图片如下"):
+            continue
+        total += 1
+        if len(text) > 12000:
+            text = text[:12000] + "\n…（内容过长，已截断）"
+        items.append({"role": role, "text": text})
+    data = {"items": items, "total": total, "revision": _history_revision(hist)}
+    _display_cache[did] = (sig, data)
+    return data
+
+
+def get_display_history(limit: int = 200, device_id: str = "local", offset: int = 0) -> dict:
+    """返回指定主机可在界面恢复展示的对话（仅用户/助手文本，不含工具消息与大段文档注入）。
+
+    v3.0.58 增补：按文件签名缓存展示投影，返回 revision，并支持 offset 分页（从最新往前）。
+    """
+    did = normalize_device_id(device_id)
+    try:
+        max_n = max(1, min(1000, int(limit or 200)))
+    except (TypeError, ValueError):
+        max_n = 200
+    try:
+        off = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        off = 0
     with _lock:
-        hist = _history_read_locked(normalize_device_id(device_id))
-        items: list[dict] = []
-        total = 0
-        for msg in hist:
-            if not isinstance(msg, dict):
-                continue
-            role = msg.get("role")
-            if role not in ("user", "assistant"):
-                continue
-            content = msg.get("content")
-            text = ""
-            if isinstance(content, str):
-                text = content
-            elif isinstance(content, list):
-                parts_text = []
-                for part in content:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        parts_text.append(str(part.get("text") or ""))
-                text = "\n".join(parts_text)
-            text = text.strip()
-            if not text or text.startswith("（系统提示：上面工具获取的图片如下"):
-                continue
-            total += 1
-            if len(text) > 12000:
-                text = text[:12000] + "\n…（内容过长，已截断）"
-            items.append({"role": role, "text": text})
-        try:
-            max_n = max(1, min(1000, int(limit or 200)))
-        except (TypeError, ValueError):
-            max_n = 200
-        truncated = total > max_n
-        if truncated:
-            items = items[-max_n:]
-        return {"messages": items, "total": total, "truncated": truncated}
+        data = _display_projection(did)
+        items = data["items"]
+        total = data["total"]
+        end = len(items) - off
+        if end <= 0:
+            page: list[dict] = []
+            start = 0
+        else:
+            start = max(0, end - max_n)
+            page = [dict(item) for item in items[start:end]]
+        truncated = total > len(page) or off > 0
+        return {"messages": page, "total": total, "truncated": truncated,
+                "revision": data["revision"], "offset": off, "limit": max_n,
+                "has_more": start > 0 if end > 0 else False}
 
 
 # ---------------------------------------------------------------- report entries
@@ -712,10 +753,17 @@ def clear_report_entries(device_id: str = "", device_label: str = "", since: str
 # ---------------------------------------------------------------- fixes & operations
 _fixes_cache: list | None = None
 _fixes_sig: tuple | None = None
+_fixes_rev_sig: tuple | None = None
+_fixes_rev: str = ""
 
 
 def _fixes_file_sig() -> tuple | None:
     return file_signature(FIXES_PATH)
+
+
+def _fixes_revision_of(fixes: list) -> str:
+    raw = json.dumps(fixes, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def _fixes_read_locked() -> list:
@@ -731,10 +779,28 @@ def _fixes_read_locked() -> list:
 
 
 def _save_fixes_locked(fixes: list) -> None:
-    global _fixes_cache, _fixes_sig
+    global _fixes_cache, _fixes_sig, _fixes_rev_sig, _fixes_rev
     save_json(FIXES_PATH, fixes, compact=True)
     _fixes_cache = list(fixes)
     _fixes_sig = _fixes_file_sig()
+    _fixes_rev_sig = None
+    _fixes_rev = ""
+
+
+def fixes_revision(fixes: list | None = None) -> str:
+    """操作记录内容修订号（16 位十六进制）；文件未变时复用缓存，供 /api/fixes?since= 条件轮询。"""
+    global _fixes_rev_sig, _fixes_rev
+    with _lock:
+        if fixes is not None:
+            return _fixes_revision_of(fixes)
+        items = _fixes_read_locked()
+        sig = _fixes_sig
+        if _fixes_rev_sig is not None and sig is not None and _fixes_rev_sig == sig and _fixes_rev:
+            return _fixes_rev
+        rev = _fixes_revision_of(items)
+        _fixes_rev_sig = sig
+        _fixes_rev = rev
+        return rev
 
 
 def load_fixes() -> list:
@@ -777,12 +843,94 @@ def mutate_fixes(mutator):
         return result
 
 
+def reset_caches() -> None:
+    """清空各数据文件的内存缓存（数据备份还原后调用，确保重新读取磁盘）。"""
+    global _report_cache, _report_sig, _fixes_cache, _fixes_sig, _fixes_rev_sig, _fixes_rev
+    with _lock:
+        _history_cache.clear()
+        _history_sig.clear()
+        _display_cache.clear()
+        _report_cache = None
+        _report_sig = None
+        _fixes_cache = None
+        _fixes_sig = None
+        _fixes_rev_sig = None
+        _fixes_rev = ""
+
+
+def _normalize_data_file(path, expected_type) -> str:
+    """把类型不正确的 JSON 数据文件规范化为期望的空容器；类型正确返回空字符串。"""
+    raw = load_json(path, None, quarantine=True)
+    if raw is None:
+        return ""
+    if isinstance(raw, expected_type):
+        return ""
+    save_json(path, expected_type(), compact=True)
+    return f"{type(raw).__name__}->{expected_type.__name__}"
+
+
+def _migrate_v1_to_v2() -> dict:
+    """schema v2：规范化顶层数据文件类型（列表 / 对象），避免损坏类型导致后续读写崩溃；不删除未知字段。"""
+    normalized: dict[str, str] = {}
+    for name, expected in (
+        ("config.json", dict), ("devices.json", list), ("fixes.json", list), ("history.json", list),
+        ("report.json", list), ("ui_state.json", dict), ("device_sessions.json", dict),
+        ("quick_tools.json", list), ("ssh_connections.json", list), ("session.json", dict),
+    ):
+        kind = _normalize_data_file(DATA_DIR / name, expected)
+        if kind:
+            normalized[name] = kind
+    # 各远程主机独立历史文件必须是消息列表
+    try:
+        paths = sorted(DEVICE_HISTORY_DIR.glob("*.json")) if DEVICE_HISTORY_DIR.exists() else []
+    except OSError:
+        paths = []
+    for path in paths:
+        kind = _normalize_data_file(path, list)
+        if kind:
+            normalized["device_history/" + path.name] = kind
+    return {"normalized": normalized}
+
+
+_MIGRATIONS = {2: _migrate_v1_to_v2}
+
+
 def ensure_schema() -> dict:
-    """维护数据目录 schema 版本标记（不改变既有 JSON 文件格式，便于后续迁移）。"""
+    """维护数据目录 schema 版本并按顺序执行迁移：迁移前自动创建数据备份并记录迁移历史。"""
     with _lock:
         raw = load_json(SCHEMA_PATH, {}, quarantine=True)
         info = raw if isinstance(raw, dict) else {}
-        if int(info.get("version") or 0) < SCHEMA_VERSION:
-            info = {"version": SCHEMA_VERSION, "updated_at": now_str()}
-            save_json(SCHEMA_PATH, info, compact=True)
+        try:
+            current = int(info.get("version") or 0)
+        except (TypeError, ValueError):
+            current = 0
+        if current >= SCHEMA_VERSION:
+            return dict(info)
+        backup_name = ""
+        if current > 0:
+            try:
+                from . import data_backup
+                backup_name = str(data_backup.create_backup(label=f"schema-v{current}").get("name") or "")
+            except Exception:  # noqa: BLE001
+                backup_name = ""
+        applied: list[dict] = []
+        for version in range(current + 1, SCHEMA_VERSION + 1):
+            fn = _MIGRATIONS.get(version)
+            if fn is None:
+                applied.append({"version": version, "at": now_str(), "detail": {}})
+                continue
+            try:
+                detail = fn() or {}
+            except Exception as exc:  # noqa: BLE001
+                detail = {"error": str(exc)[:200]}
+            applied.append({"version": version, "at": now_str(), "detail": detail})
+        history = info.get("migration_history") if isinstance(info.get("migration_history"), list) else []
+        info = {
+            **info, "version": SCHEMA_VERSION, "updated_at": now_str(),
+            "migrated_from": current if current < SCHEMA_VERSION else int(info.get("migrated_from") or 0),
+            "backup": backup_name or str(info.get("backup") or ""),
+            "migration_history": (history + applied)[-20:],
+        }
+        save_json(SCHEMA_PATH, info, compact=True)
+        reset_caches()
         return dict(info)

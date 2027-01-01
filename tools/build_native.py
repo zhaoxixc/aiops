@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from build_webview2 import ROOT, BUILD, DIST, CSC, ISCC, CLIENT, CONTROLLER, build_backend
+import release_meta
 import version_sync
 
 OUTPUT = DIST / "原生管理端"
@@ -139,6 +140,7 @@ GUIDE_RELEASE_NOTES = (
     '运行数据维护：server.log / 远程审计日志 / 协助端审计日志按 2MB 自动轮转；服务启动时自动清理 data/tmp 并按 30 天 / 最近 300 个保留策略清理旧截图；模型设置底部新增「数据维护…」入口，可查看备份/临时/截图/日志占用并一键清理旧备份或清理临时/截图/日志（支持保留天数与数量，始终保留待确认/执行中/还原中方案的备份）。\n'
     '版本与后端同步单一来源：根目录 version.json 统一提供 native（原生管理端）与 app（Python/客户端）版本号，构建时自动生成 C# 版本信息、Inno Setup 版本定义与 PyInstaller 版本资源；host-only 构建也会自动把 app/web/remote_agent/server.py/version.json 同步到 dist 后端目录，并在构建结束时校验版本与 dist 后端一致性。'
 )
+GUIDE_RELEASE_NOTES = GUIDE_RELEASE_NOTES + release_meta.guide_release_notes()
 
 GUIDE_EXISTING_NOTES = (
     '模型设置新增空白配置：点击「新增」时接口地址、API Key、模型名称、User-Agent 全部清空，温度（0.2）、最大输出 tokens（3072）、最大上下文 tokens（128000）、超时（120 秒）、最大分析轮数（0）与推理强度（默认）重置为默认值，不再沿用上一个模型的配置信息，光标自动定位到接口地址输入框；Tk 版与 Web 版同步修正。\n'

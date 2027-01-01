@@ -50,3 +50,38 @@
 - C# 编译：`windows_native` 源码（含 `build/NativeVersion.g.cs`）分别以普通与 `/define:ITEXE_TEST` 模式通过 csc 编译（exit 0）；`tools/version_sync.py --check` 通过（`版本一致：native=3.0.58  app=1.48`）。
 - 原生安装器：`tests/native_install_test.py` 默认迁移、`--from-native`（v3.0.2 升级）、`--upgrade`（WebView2 v2.0.2 升级）三个场景在 `--test-installer` 生成的独立测试安装包（测试 AppId、无 AppMutex）上全部 PASS（`build/install_{default,fromnative,upgrade}_v3058.log`），覆盖数据迁移 / 重装保留 / 实际启动 / 卸载保留。正式 `dist\Windows AI助手-Setup-3.0.58.exe` 已生成；因用户当前正在运行的已安装 v3.0.54 管理端仍占用 `Local\WindowsAIAssistant_Controller_v1` 且不应擅自关闭，未执行直接针对正式包的 production 场景（测试包与正式包仅 AppId / AppMutex / 快捷方式等构建配置差异，核心安装脚本、文件与启动流程已由三个场景覆盖）。
 - 打包产物（只汇报，不代装；历史安装包与 `dist\data` 真实数据保持不动）：`dist\Windows AI助手-Setup-3.0.58.exe`（27,763,334 字节）、`dist\Windows AI助手-v1.48-免安装版.zip`（29,108,923 字节）、`dist\Windows AI助手-v1.48-快速启动版.zip`（43,707,699 字节）、`dist\Windows AI助手-管理端.exe`（15,483,866 字节）/ `dist\Windows AI助手-客户端.exe`（13,933,269 字节）；同步重建 `dist\原生管理端\`（管理端 exe 636,416 字节、`使用说明.txt` 103,578 字节）、`dist\WebView2管理端\`（管理端 exe 50,176 字节）、`dist\Windows AI助手-Setup-2.0.2.exe`（29,597,281 字节）与 `dist\快速启动版\` 目录；临时测试产物 `dist\Windows AI助手-Setup-Native-Test.exe`、`dist\原生管理端\管理端回归测试.exe`、根目录 `Windows AI助手-*.spec` 已清理。历史 `Setup-3.0.57.exe` 及更早安装包、v1.47 两个 zip 与 `dist\data\` 均未改动。
+
+---
+
+## v3.0.58 安全与可靠性增补（优化建议第 1、2、3 项）
+
+版本号保持原生 v3.0.58 / 桌面版 v1.48（未升版本、未改动历史安装包与 `dist\data`），在四项体验修复基础上继续落地三项优化：
+
+### 1. 传输加密 / 本地 API 加固 / 敏感信息脱敏
+
+- 新增 `app/remote_crypto.py`：HKDF-SHA256 由规范化配对码派生 `enc_key` / `mac_key`，HMAC-SHA256-CTR 加密请求 / 响应正文，Encrypt-then-MAC 标签覆盖信封头与密文；固定测试向量与 Python / PowerShell 输出逐字节一致。
+- `app/remote.py`：默认先发 v3 请求，旧 v2 协助端返回「版本过旧 / 不支持安全」时自动回退 v2 并按键缓存（`ITEXE_REMOTE_REQUIRE_V3=1` 禁用回退），审计记录 `transport_fallback` 与 `remote_call.transport`；`app/desktop/agent.py` 与 `remote_agent/pc_remote_agent.ps1` 同时支持 v3 与 v2，v3 请求校验失败时继续使用明文错误返回，成功认证后的响应全部加密。
+- `server.py`：所有 JSON / 文本 / 文件 / SSE / 页面响应附加 `SECURITY_HEADERS`（nosniff / DENY / no-referrer / CORP / COOP / Permissions-Policy），HTML 始终应用 `HTML_CSP`；`parse_request` 拒绝 `Sec-Fetch-Site: cross-site`，保留并加固 Web / 桌面 token 校验；全部异常错误响应经过 `secret.redact_text`。
+- `app/secret.py`：`redact_text` 覆盖 Bearer / `sk-` / 键值敏感字段 / `X-ITEXE-Token` / `itexe_web_session` / URL 查询参数；新增 `redact_record` 与 2 秒已知密钥缓存（配置保存时 `clear_secret_cache` 主动失效）；`app/audit.py`、`app/desktop/agent.py` 审计与 `app/fixes.py` 执行 / 还原输出统一脱敏。
+
+### 2. 发布元数据单一数据源 / 数据 schema 迁移与备份
+
+- 新增 `release_meta.json` 单一数据源与 `tools/release_meta.py`（`--write` / `--check`）：生成并校验 README / CHANGELOG 的 `RELEASE_META` 区块、`dist/使用说明.txt` 增补段落、安装包名与 WebView2 版本；`tools/build_native.py` 通过 `release_meta.guide_release_notes()` 追加指南发布说明（保留所有历史字符串锚点，文件维持 BOM + CRLF）。
+- 新增 `tools/release_manifest.py`：生成 `dist/SHA256SUMS.txt` 与 `dist/release_manifest.json`（逐产物 SHA256 / 字节数 / 缺失清单），支持 `ITEXE_SIGN_CMD` 可选外部签名并记录签名状态；`tools/pack_release.py` 打包后自动调用。
+- `app/state.py`：`SCHEMA_VERSION = 2`，`_MIGRATIONS` v1 -> v2 规范化顶层数据文件类型（迁移前调用 `data_backup.create_backup(label=schema-v1)`，记录 `migrated_from` / `backup` / `migration_history`，`reset_caches()` 清理内存缓存）；`app/util.save_json` 改为线程唯一临时文件 + fsync + 失败清理并支持 `sync=False`。
+- 新增 `app/data_backup.py`：数据目录 ZIP 备份（`manifest.json` + 逐文件 SHA256，保留 20 份）、列表、校验还原（拒绝路径穿越与哈希不符、还原前自动 pre-restore 安全备份、还原后清缓存并补跑 schema 迁移）；`server.py` 新增 `GET /api/data/backups`、`POST /api/data/backup`、`POST /api/data/restore`（需 `confirm=true`）、`GET /api/data/backup/download`。
+- `app/audit.py`：每条审计记录追加 `chain_prev` / `chain_hash`（`remote_audit_chain.json` 保存链头），`verify_chain()` 支持跨 `.1/.2/.3` 轮转文件、遗留无链记录、头部哈希容忍进程中断窗口；`/api/remote/audit` 返回 `integrity`，`clear_events` 重置哈希链。
+
+### 3. 操作记录与历史性能 / CI 分层
+
+- `app/state.py`：新增 `fixes_revision()`（内容摘要 + 文件签名缓存）与对话展示投影缓存 `_display_cache`（`get_display_history` 支持 `revision` 与 `offset` 分页）；`app/fixes.py` 自动清理 / 清空 / 列表清理前把被移除记录脱敏归档到 `data/archive/fixes_archive.jsonl`（5MB 轮转），新增 `archive_info()`；`app/audit.py` 增加筛选查询缓存与哈希链校验缓存。
+- `server.py`：`GET /api/fixes` 返回 `revision` / `total` / `unchanged`，支持 `?since=<revision>` 条件查询（未变化只返回 ~90B 小响应）与 `?limit=&offset=` 分页；`GET /api/chat/history` 支持 `since` / `offset`；三端轮询同步优化：`windows_native/Operations.cs`（`fixRevision` + `Uri.EscapeDataString`）、`web/app.js`（`state.lastFixRevision`）、`app/desktop/controller.py`（`last_fixes_revision` 短路）。
+- 新增 `tools/ci.py`（`--layer static|unit|backend|gui|versions|native|webview2|all`、`--strict`、`--list`）与 `.github/workflows/ci.yml`（static / unit-backend / native / gui-versions / webview2 五个 job）。
+- 新增 `tests/security_test.py`（v3 固定向量 / 篡改与重放拒绝 / Python 与 PowerShell 协助端 v3 / 旧 v2 回退 / HTTP 安全响应头与 token / 脱敏）、`tests/data_reliability_test.py`（发布元数据与清单 / 数据备份还原 / schema v2 / 审计哈希链 / 新接口）、`tests/performance_test.py`（1500 条操作记录与 20000 行审计日志等基准）。
+
+## 增补回归与产物（v3.0.58 未升版本）
+
+- 新增测试：`tests/security_test.py`、`tests/data_reliability_test.py`、`tests/performance_test.py` 全部通过；`python tools/ci.py --layer static` 通过（编码 / 禁用字符 / C# 5 / JSON / 语法 / 版本与发布元数据）。
+- 既有回归：`v3038_test.py` ~ `v3058_test.py`、`design_system_test.py`、`tools_test.py`、`optimization_test.py`、`features5_test.py`、`desktop_test.py`、`ssh_terminal_test.py`、`round2_test.py`、`remote_test.py`（PowerShell 协助端经 v3 加密协议端到端）全部通过。
+- 产物：重建 `dist\Windows AI助手-管理端.exe`、`dist\Windows AI助手-客户端.exe`、`dist\Windows AI助手-v1.48-免安装版.zip`、`dist\Windows AI助手-v1.48-快速启动版.zip`、`dist\Windows AI助手-Setup-3.0.58.exe`、`dist\Windows AI助手-Setup-2.0.2.exe`、`dist\原生管理端`、`dist\WebView2管理端`，并生成 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`；`dist\data` 与历史安装包保持不动。
+- 版本号保持原生 v3.0.58 / 桌面版 v1.48。

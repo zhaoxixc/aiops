@@ -251,6 +251,7 @@ class ControllerApp:
         self.fixes: list[dict] = []
         self._ops_selected: set[str] = set()
         self.last_fixes_json = ""
+        self.last_fixes_revision = ""
         self.fix_status_map: dict[str, str] = {}
         self.busy = False
         self.check_running: set[str] = set()
@@ -5347,6 +5348,9 @@ class ControllerApp:
     # ---- 轮询与渲染
     def refresh_fixes(self, force=False):
         try:
+            rev = state.fixes_revision()
+            if not force and rev and rev == getattr(self, "last_fixes_revision", ""):
+                return
             items = fixes.list_fixes()
         except Exception:  # noqa: BLE001
             return
@@ -5371,6 +5375,10 @@ class ControllerApp:
                     show_toast(self.root, f"「{f.get('title')}」还原失败，详情见操作记录", 4200)
         self.fixes = items
         self.last_fixes_json = js
+        try:
+            self.last_fixes_revision = state.fixes_revision() or rev
+        except Exception:  # noqa: BLE001
+            self.last_fixes_revision = rev
         self.fix_status_map = smap
         self._update_fix_badges()
         self._render_fixes_panel()

@@ -276,10 +276,22 @@ namespace WindowsAIAssistant.Native
         {
             string status=J.Str(f,"status");return status=="pending"||status=="running"||J.Str(f,"rollback_status")=="running";
         }
+        private string fixRevision="";
         private void ApplyFixes(Dictionary<string,object> result){fixes=J.List(result,"fixes");lastFixJson=J.Dump(result);RenderFixes();}
         private async Task RefreshFixes(bool force)
         {
-            if(fixPolling||closing)return;fixPolling=true;try{var result=await backend.Get("api/fixes");if(force||J.Dump(result)!=lastFixJson)ApplyFixes(result);}finally{fixPolling=false;}
+            if(fixPolling||closing)return;fixPolling=true;
+            try
+            {
+                // v3.0.58：携带上一次 revision 条件轮询，操作记录未变化时服务端只返回 unchanged 小响应
+                string path=(!force&&fixRevision.Length>0)?("api/fixes?since="+Uri.EscapeDataString(fixRevision)):"api/fixes";
+                var result=await backend.Get(path);
+                string rev=J.Str(result,"revision");
+                if(rev.Length>0)fixRevision=rev;
+                if(!force&&J.Bool(result,"unchanged"))return;
+                if(force||J.Dump(result)!=lastFixJson)ApplyFixes(result);
+            }
+            finally{fixPolling=false;}
         }
         private void RenderFixes()
         {

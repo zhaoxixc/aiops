@@ -79,6 +79,14 @@ def main() -> int:
     with zipfile.ZipFile(zip_path) as zf:
         for info in zf.infolist():
             print(f"  {info.filename}  ({info.file_size} bytes)")
+    # 发布元数据清单：生成 dist/SHA256SUMS.txt 与 release_manifest.json（可选 ITEXE_SIGN_CMD 签名）
+    try:
+        import release_manifest
+        manifest = release_manifest.write_manifest()
+        print(f"发布 SHA256 清单：{len(manifest.get('files') or [])} 个产物"
+              + ("（已签名）" if manifest.get("signed") else ""))
+    except Exception as exc:  # noqa: BLE001
+        print(f"生成发布 SHA256 清单失败（不影响 zip 打包）：{exc}")
     return 0
 
 

@@ -38,6 +38,7 @@ from .theme import (C, F, FAM, FAM_EMOJI, FAM_MONO, PillButton, RoundedBox, Scro
                     center_window, draw_brand_logo, layout_scale, link_label, popup_rounded_menu,
                     repaint_window, resource_path, round_rect, show_toast, show_window, widget_bg)
 from .tray import TrayIcon
+from .. import remote_crypto
 from ..util import DATA_DIR, append_rotating_log, file_signature, load_json, now_str, save_json
 
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -49,6 +50,7 @@ AGENT_STATE_PATH = DATA_DIR / "agent.json"
 AGENT_TRUST_PATH = DATA_DIR / "agent_trust.json"
 AGENT_AUDIT_PATH = DATA_DIR / "agent_audit.log"
 PROTOCOL_VERSION = 2
+PROTOCOL_VERSION_V3 = remote_crypto.V3
 TS_TOLERANCE = 300
 NONCE_TTL = 600
 PAIR_TIMEOUT = 120.0
@@ -607,13 +609,15 @@ class AgentCore:
             pass
 
     def _audit(self, event: str, **fields) -> None:
-        """写入本机协助端审计日志（JSONL，按大小滚动）。"""
+        """写入本机协助端审计日志（JSONL，按大小滚动）；字符串字段统一脱敏。"""
         try:
+            from ..secret import redact_record
             record = {"time": now_str(), "event": event}
             for key, value in fields.items():
                 if value is None:
                     continue
                 record[key] = str(value).replace("\r", " ").replace("\n", " ")[:400] if isinstance(value, str) else value
+            record = redact_record(record)
             append_rotating_log(AGENT_AUDIT_PATH,
                                 json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
         except Exception:  # noqa: BLE001
@@ -661,6 +665,30 @@ class AgentCore:
             return False, "请求参数格式错误", {}, method, client_id, req_id
         if not isinstance(params, dict):
             params = {}
+        return True, "", params, method, client_id, req_id
+
+    # ---- 安全协议 v3：加密信封（HKDF-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC）
+    def _verify_v3_request(self, req: dict) -> tuple[bool, str, dict, str, str, str]:
+        """校验并解密 v3 加密请求，同时做时间戳与 nonce 防重放校验。"""
+        req_id = str(req.get("id") or "")
+        try:
+            body = remote_crypto.open_request(self.code, req)
+        except ValueError as exc:
+            return False, str(exc) or "请求签名无效", {}, "", "", req_id
+        method = str(body.get("method") or "")
+        client_id = str(body.get("client_id") or "")
+        nonce = str(body.get("nonce") or "")
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        ts = int(body.get("ts") or 0)
+        if abs(time.time() - ts) > TS_TOLERANCE:
+            return False, "请求时间戳已过期（请校准双方电脑时间）", {}, method, client_id, req_id
+        now = time.time()
+        with self._pair_lock:
+            if len(self._nonces) > 4096:
+                self._nonces = {k: v for k, v in self._nonces.items() if v > now}
+            if self._nonces.get(nonce, 0) > now:
+                return False, "请求已过期或重复（防重放校验未通过）", {}, method, client_id, req_id
+            self._nonces[nonce] = now + NONCE_TTL
         return True, "", params, method, client_id, req_id
 
     def _pair_entry_locked(self, client_id: str) -> dict | None:
@@ -764,7 +792,8 @@ class AgentCore:
         else:
             lines.append("    说    明：此配对码是随机生成")
         lines.append("------------------------------------------------------------")
-        lines.append("  安全保护：请求 HMAC-SHA256 签名 + 时间戳/nonce 防重放；")
+        lines.append("  安全保护：v3 传输加密（HKDF + HMAC-SHA256-CTR + 认证标签），")
+        lines.append("        兼容 v2 请求 HMAC-SHA256 签名 + 时间戳/nonce 防重放；")
         lines.append("        首次连接默认直接连接，校验配对码签名通过后自动放行。")
         lines.append("  提示：对方连接后只能先做只读检查；任何修改都需要对方在")
         lines.append("        界面上点击「批准并执行」后才会在本机执行。")
@@ -904,8 +933,14 @@ class AgentCore:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _send(self, stream: socket.socket, obj: dict):
-        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    def _send(self, stream: socket.socket, obj: dict, *, v3: bool = False, req_id: str = ""):
+        payload = obj
+        if v3:
+            try:
+                payload = remote_crypto.seal_response(self.code, req_id or str(obj.get("id") or ""), obj)
+            except Exception:  # noqa: BLE001
+                payload = obj
+        data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
         stream.sendall(data)
 
     def _read_line(self, conn: socket.socket) -> bytes:
@@ -945,7 +980,15 @@ class AgentCore:
                 self._send(conn, {"ok": False, "error": "请求格式错误"})
                 return
             req_id = str(req.get("id") or "")
-            ok, err, params, method, client_id, req_id = self._verify_signed_request(req)
+            try:
+                wire_version = int(req.get("v") or 0)
+            except (TypeError, ValueError):
+                wire_version = 0
+            use_v3 = wire_version == PROTOCOL_VERSION_V3
+            if use_v3:
+                ok, err, params, method, client_id, req_id = self._verify_v3_request(req)
+            else:
+                ok, err, params, method, client_id, req_id = self._verify_signed_request(req)
             if not ok:
                 count, until, locked = self._note_auth_failure(peer)
                 if locked:
@@ -975,7 +1018,7 @@ class AgentCore:
                     "code_type": self.code_type, "mac": self.mac,
                     "paired": status == "allowed", "pair_status": status,
                 }
-                self._send(conn, {"id": req_id, "ok": True, "data": data})
+                self._send(conn, {"id": req_id, "ok": True, "data": data}, v3=use_v3, req_id=req_id)
                 return
 
             # 其他方法首次到达时同样自动配对，保证管理端可直接连接
@@ -990,7 +1033,8 @@ class AgentCore:
                 self._send(conn, {"id": req_id, "ok": False, "pair_required": True,
                                   "pair_denied": bool(denied),
                                   "error": ("本机已移除对该管理端的信任，请在客户端「信任管理」中恢复，或更换配对码后重连"
-                                            if denied else "配对尚未完成，请重试")})
+                                            if denied else "配对尚未完成，请重试")},
+                           v3=use_v3, req_id=req_id)
                 return
 
             with self._state_lock:
@@ -1006,7 +1050,7 @@ class AgentCore:
             _touch_trusted(self.code, client_id, peer)
             if not was_connected:
                 self._log(f"管理端已连接（来自 {peer}）")
-                self._audit("connected", client_id=client_id, peer=peer)
+                self._audit("connected", client_id=client_id, peer=peer, transport=("v3" if use_v3 else "v2"))
             busy = method in ("run_json", "run_script")
             if busy:
                 # 重操作串行执行（与原先顺序处理语义一致），期间不影响 ping / info 即时响应
@@ -1066,7 +1110,7 @@ class AgentCore:
             resp = dict(resp)
             resp["id"] = req_id
             conn.settimeout(60)
-            self._send(conn, resp)
+            self._send(conn, resp, v3=use_v3, req_id=req_id)
         except socket.timeout:
             pass
         except OSError:

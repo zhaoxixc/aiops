@@ -1,13 +1,15 @@
 """待确认的修改方案：安全校验、自动备份、批准执行、跳过、一键还原、操作记录。"""
 from __future__ import annotations
 
+import json
 import re
 import threading
 from datetime import datetime, timedelta
 
 from . import devices, probes, state
 from .ps_runner import run_json, run_script, set_active_device
-from .util import BACKUP_DIR, now_str, new_id, save_json, truncate
+from .secret import redact_obj, redact_text
+from .util import DATA_DIR, BACKUP_DIR, append_rotating_log, now_str, new_id, save_json, truncate
 
 # 高危命令黑名单：批准执行前强制校验
 _BLOCK_RULES: list[tuple[str, str]] = [
@@ -29,6 +31,47 @@ _status_lock = threading.RLock()
 # 操作记录自动清理：待确认 / 执行中 / 还原中的方案始终保留；历史记录仅保留最近 200 条且不超过 90 天
 HISTORY_LIMIT = 200
 HISTORY_MAX_AGE_DAYS = 90
+# 自动清理 / 清空操作记录前，把被移除的历史记录归档为 JSONL（便于事后追溯）
+ARCHIVE_DIR = DATA_DIR / "archive"
+ARCHIVE_PATH = ARCHIVE_DIR / "fixes_archive.jsonl"
+ARCHIVE_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _archive_removed(items: list) -> int:
+    """把被清理的历史操作记录追加到归档 JSONL（脱敏后写入；写失败不影响清理）。"""
+    if not items:
+        return 0
+    now = now_str()
+    lines = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            record = redact_obj(item)
+            record["_archived_at"] = now
+            lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+        except Exception:  # noqa: BLE001
+            continue
+    if not lines:
+        return 0
+    try:
+        append_rotating_log(ARCHIVE_PATH, "\n".join(lines) + "\n", max_bytes=ARCHIVE_MAX_BYTES, backups=2)
+        return len(lines)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def archive_info() -> dict:
+    """返回操作记录归档文件概况（路径 / 大小 / 条数）。"""
+    try:
+        if not ARCHIVE_PATH.exists():
+            return {"path": "data/archive/fixes_archive.jsonl", "exists": False, "entries": 0, "bytes": 0}
+        text = ARCHIVE_PATH.read_text(encoding="utf-8", errors="replace")
+        return {"path": "data/archive/fixes_archive.jsonl", "exists": True,
+                "entries": sum(1 for line in text.splitlines() if line.strip()),
+                "bytes": ARCHIVE_PATH.stat().st_size}
+    except OSError:
+        return {"path": "data/archive/fixes_archive.jsonl", "exists": False, "entries": 0, "bytes": 0}
 
 
 def _is_open_fix(fix: dict) -> bool:
@@ -60,20 +103,31 @@ def _prune_items(fixes: list) -> list:
     return [item for item in fixes if id(item) in keep_ids]
 
 
+def _removed_items(fixes: list, kept: list) -> list:
+    kept_ids = {id(item) for item in kept}
+    return [item for item in fixes if id(item) not in kept_ids]
+
+
 def _load_pruned() -> list:
     def mutate(fixes: list):
         kept = _prune_items(fixes)
-        return (kept if len(kept) != len(fixes) else None), kept
+        if len(kept) != len(fixes):
+            _archive_removed(_removed_items(fixes, kept))
+            return kept, kept
+        return None, kept
     return state.mutate_fixes(mutate)
 
 
 def prune_history() -> int:
-    """自动清理操作记录（只清理已完成/已跳过/已还原记录；备份目录不会自动删除）。"""
+    """自动清理操作记录（只清理已完成/已跳过/已还原记录；备份目录不会自动删除），被移除记录先归档。"""
     with _status_lock:
         def mutate(fixes: list):
             kept = _prune_items(fixes)
             removed = len(fixes) - len(kept)
-            return (kept if removed else None), removed
+            if removed:
+                _archive_removed(_removed_items(fixes, kept))
+                return kept, removed
+            return None, 0
         return state.mutate_fixes(mutate)
 
 
@@ -152,12 +206,15 @@ def backup_info(fix_id: str) -> dict:
 
 
 def clear_history() -> int:
-    """手动清空操作记录：删除已完成/已跳过/已还原记录，保留待确认与执行中的方案及备份文件。"""
+    """手动清空操作记录：删除已完成/已跳过/已还原记录，保留待确认与执行中的方案及备份文件；被移除记录先归档。"""
     with _status_lock:
         def mutate(fixes: list):
             kept = [fix for fix in fixes if _is_open_fix(fix)]
             removed = len(fixes) - len(kept)
-            return (kept if removed else None), removed
+            if removed:
+                _archive_removed(_removed_items(fixes, kept))
+                return kept, removed
+            return None, 0
         return state.mutate_fixes(mutate)
 
 
@@ -356,7 +413,7 @@ def _run_fix_thread(fix_id: str) -> None:
             device, dev_err = _resolve_fix_device(fix)
             if dev_err:
                 state.update_fix(fix_id, {"status": "failed", "finished_at": now_str(),
-                                          "exit_code": -1, "stderr": dev_err})
+                                          "exit_code": -1, "stderr": redact_text(dev_err)})
                 return
             set_active_device(device)  # 本机为 None；远程则让探测/执行都走对方协助端
             try:
@@ -372,13 +429,13 @@ def _run_fix_thread(fix_id: str) -> None:
                 "status": "failed" if failed else "done",
                 "finished_at": now_str(),
                 "exit_code": res["exit_code"],
-                "stdout": truncate(res.get("stdout") or "", 6000),
-                "stderr": truncate(res.get("stderr") or "", 2000),
+                "stdout": truncate(redact_text(res.get("stdout") or ""), 6000),
+                "stderr": truncate(redact_text(res.get("stderr") or ""), 2000),
                 "elevated": bool(res.get("elevated")),
             })
     except Exception as exc:  # noqa: BLE001
         state.update_fix(fix_id, {"status": "failed", "finished_at": now_str(),
-                                  "exit_code": -1, "stderr": truncate(f"执行异常：{exc}", 2000)})
+                                  "exit_code": -1, "stderr": truncate(f"执行异常：{redact_text(str(exc))}", 2000)})
 
 
 def skip_fix(fix_id: str) -> tuple[bool, object]:
@@ -424,7 +481,7 @@ def _run_rollback_thread(fix_id: str, rollback_commands: str) -> None:
             device, dev_err = _resolve_fix_device(fix)
             if dev_err:
                 state.update_fix(fix_id, {"rollback_status": "failed", "rollback_finished_at": now_str(),
-                                          "rollback_stderr": dev_err})
+                                          "rollback_stderr": redact_text(dev_err)})
                 return
             set_active_device(device)
             try:
@@ -436,10 +493,10 @@ def _run_rollback_thread(fix_id: str, rollback_commands: str) -> None:
             state.update_fix(fix_id, {
                 "rollback_status": "failed" if failed else "done",
                 "rollback_exit_code": res["exit_code"],
-                "rollback_stdout": truncate(res.get("stdout") or "", 4000),
-                "rollback_stderr": truncate(res.get("stderr") or "", 2000),
+                "rollback_stdout": truncate(redact_text(res.get("stdout") or ""), 4000),
+                "rollback_stderr": truncate(redact_text(res.get("stderr") or ""), 2000),
                 "rollback_finished_at": now_str(),
             })
     except Exception as exc:  # noqa: BLE001
         state.update_fix(fix_id, {"rollback_status": "failed", "rollback_finished_at": now_str(),
-                                  "rollback_stderr": truncate(f"还原异常：{exc}", 2000)})
+                                  "rollback_stderr": truncate(f"还原异常：{redact_text(str(exc))}", 2000)})

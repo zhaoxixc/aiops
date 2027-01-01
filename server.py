@@ -34,7 +34,7 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from app import __version__, audit, checks, devices, fixes, maintenance, notes, probes, quick_tools, remote, secret, ssh_terminal, state  # noqa: E402
+from app import __version__, audit, checks, data_backup, devices, fixes, maintenance, notes, probes, quick_tools, remote, secret, ssh_terminal, state  # noqa: E402
 from app.ps_runner import is_admin, run_script, set_active_device, set_cancel_event  # noqa: E402
 from app.util import (DATA_DIR, FROZEN, WEB_DIR, clear_recovery_notes, get_recovery_notes,  # noqa: E402
                       load_json, local_ipv4, save_json, truncate)
@@ -74,6 +74,18 @@ MIME = {
     ".ico": "image/x-icon",
 }
 
+# 本地 API 与页面统一安全响应头（防 MIME 嗅探 / 防嵌入 / 不泄露 Referer / 限制浏览器特性）
+SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+)
+HTML_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+            "connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -88,6 +100,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def parse_request(self):
         if not super().parse_request():
+            return False
+        # 浏览器跨站请求一律拒绝（本地服务只服务本机同源页面 / 原生宿主）
+        if str(self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            self.close_connection = True
+            self.send_error(403, "Cross-site request blocked")
             return False
         token = getattr(self.server, "desktop_token", "")
         if token:
@@ -159,12 +176,17 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    def _send_security_headers(self) -> None:
+        for name, value in SECURITY_HEADERS:
+            self.send_header(name, value)
+
     def _send_json(self, obj, status: int = 200) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -175,6 +197,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -186,6 +209,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         if filename:
             quoted = urllib.parse.quote(filename)
             self.send_header("Content-Disposition", f"attachment; filename=\"download.bin\"; filename*=UTF-8''{quoted}")
@@ -256,11 +280,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", "no-store" if target.suffix.lower() == ".html" else "no-cache")
+        self._send_security_headers()
         for k, v in extra_headers.items():
             self.send_header(k, v)
-        if (getattr(self.server, "desktop_token", "") or web_token) and target.suffix.lower() == ".html":
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
+        if target.suffix.lower() == ".html":
+            # 本地页面始终应用严格 CSP；CSP 中 style-src 保留 'unsafe-inline' 兼容主题内联样式
+            self.send_header("Content-Security-Policy", HTML_CSP)
         self.end_headers()
         self.wfile.write(data)
 
@@ -302,9 +328,22 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     limit_n = 200
                 # v3.0.54：按主机返回独立的 AI 诊断对话历史（缺省 local 兼容旧调用）
+                # v3.0.58 增补：展示投影缓存 + revision 条件查询（?since=）+ offset 分页
                 history_device = state.normalize_device_id((qs.get("device_id") or ["local"])[0])
-                self._send_json({"ok": True, "device_id": history_device,
-                                 **state.get_display_history(limit_n, device_id=history_device)})
+                try:
+                    offset_n = max(0, int((qs.get("offset") or ["0"])[0]))
+                except (TypeError, ValueError):
+                    offset_n = 0
+                since_rev = (qs.get("since") or [""])[0].strip()
+                view = (state.get_display_history(limit_n, device_id=history_device) if offset_n <= 0
+                        else state.get_display_history(limit_n, device_id=history_device, offset=offset_n))
+                if since_rev and since_rev == view.get("revision"):
+                    self._send_json({"ok": True, "device_id": history_device, "unchanged": True,
+                                     "messages": [], "total": view.get("total", 0), "truncated": False,
+                                     "revision": view.get("revision", ""), "offset": offset_n,
+                                     "limit": view.get("limit", limit_n), "has_more": False})
+                    return
+                self._send_json({"ok": True, "device_id": history_device, **view})
             elif path == "/api/report/summary":
                 from app import report
                 since = (qs.get("since") or [""])[0]
@@ -339,7 +378,19 @@ class Handler(BaseHTTPRequestHandler):
                                                    f'attachment; filename="remote_audit_{tag}.{ext}"'})
                     return
                 page = audit.query_events(limit_n, dev_id, event, since, until, offset_n)
-                self._send_json({"ok": True, **page, "path": audit.audit_path_text()})
+                self._send_json({"ok": True, **page, "path": audit.audit_path_text(),
+                                 "integrity": audit.verify_chain()})
+            elif path == "/api/data/backups":
+                self._send_json({"ok": True, **data_backup.list_backups(), "archive": fixes.archive_info()})
+            elif path == "/api/data/backup/download":
+                name = (qs.get("name") or [""])[0].strip()
+                try:
+                    target = data_backup.resolve_backup_file(name)
+                    self._send_bytes(target.read_bytes(), "application/zip", target.name)
+                except FileNotFoundError:
+                    self._send_json({"ok": False, "error": "备份文件不存在"}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
             elif path == "/api/desktop/init":
                 # One local request supplies the native first screen, without pinging devices.
                 cfg = state.get_config()
@@ -361,7 +412,34 @@ class Handler(BaseHTTPRequestHandler):
                                  "history": state.get_display_history(200, device_id=init_device),
                                  "history_device_id": init_device})
             elif path == "/api/fixes":
-                self._send_json({"fixes": fixes.list_fixes()})
+                # v3.0.58：返回内容修订号 revision；?since=<revision> 未变化时返回 unchanged=true（空列表），
+                # 可选 limit / offset 从最新往前分页；无参数时保持 {"fixes": [...]} 兼容旧调用。
+                fix_list = fixes.list_fixes()
+                revision = state.fixes_revision()
+                total = len(fix_list)
+                since_rev = (qs.get("since") or [""])[0].strip()
+                if since_rev and since_rev == revision:
+                    self._send_json({"ok": True, "unchanged": True, "revision": revision,
+                                     "fixes": [], "total": total})
+                    return
+                limit_raw = (qs.get("limit") or [""])[0].strip()
+                offset_raw = (qs.get("offset") or [""])[0].strip()
+                if limit_raw or offset_raw:
+                    try:
+                        lim = max(1, min(1000, int(limit_raw or "100")))
+                    except (TypeError, ValueError):
+                        lim = 100
+                    try:
+                        off = max(0, int(offset_raw or "0"))
+                    except (TypeError, ValueError):
+                        off = 0
+                    end = max(0, total - off)
+                    start = max(0, end - lim)
+                    page = fix_list[start:end]
+                    self._send_json({"ok": True, "unchanged": False, "revision": revision, "fixes": page,
+                                     "total": total, "offset": off, "limit": lim, "has_more": start > 0})
+                else:
+                    self._send_json({"fixes": fix_list, "revision": revision, "total": total, "unchanged": False})
             elif path.startswith("/api/fixes/"):
                 self._api_fix_detail(path)
             elif path == "/api/report":
@@ -438,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            self._safe_error(500, f"服务器内部错误：{exc}")
+            self._safe_error(500, f"服务器内部错误：{secret.redact_text(str(exc))}")
 
     def _safe_error(self, status: int, message: str) -> None:
         try:
@@ -549,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                 html = report.report_to_html(markdown=md)
                 pdf_bytes = report.report_pdf_bytes(html)
             except RuntimeError as exc:
-                self._send_json({"ok": False, "error": str(exc)}, 500)
+                self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 500)
                 return
             self._send_bytes(pdf_bytes, "application/pdf", extra_headers=headers)
             return
@@ -593,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            self._safe_error(500, f"服务器内部错误：{exc}")
+            self._safe_error(500, f"服务器内部错误：{secret.redact_text(str(exc))}")
 
     def do_DELETE(self):  # noqa: N802
         path = urlparse(self.path).path
@@ -624,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            self._safe_error(500, f"服务器内部错误：{exc}")
+            self._safe_error(500, f"服务器内部错误：{secret.redact_text(str(exc))}")
 
     # ------------------------------------------------------------ POST
     def do_POST(self):  # noqa: N802
@@ -662,6 +740,29 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/recovery/clear":
                 clear_recovery_notes()
                 self._send_json({"ok": True})
+            elif path == "/api/data/backup":
+                body = self._read_json()
+                try:
+                    info = data_backup.create_backup(label=str(body.get("label") or "manual"))
+                    self._send_json({"ok": True, "backup": info,
+                                     **{k: v for k, v in data_backup.list_backups().items() if k != "dir"}})
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"创建数据备份失败：{secret.redact_text(str(exc))}"}, 400)
+            elif path == "/api/data/restore":
+                body = self._read_json()
+                if body.get("confirm") is not True:
+                    self._send_json({"ok": False, "error": "还原数据备份需要二次确认（confirm=true）"}, 400)
+                    return
+                try:
+                    result = data_backup.restore_backup(str(body.get("name") or ""),
+                                                        safety_backup=body.get("safety_backup") is not False)
+                    self._send_json({"ok": True, "result": result})
+                except FileNotFoundError:
+                    self._send_json({"ok": False, "error": "备份文件不存在"}, 404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": f"还原数据备份失败：{secret.redact_text(str(exc))}"}, 400)
             elif path == "/api/config/test":
                 self._api_config_test()
             elif path == "/api/maintenance/open-data-dir":
@@ -670,13 +771,13 @@ class Handler(BaseHTTPRequestHandler):
                     info = maintenance.open_data_dir()
                     self._send_json({"ok": True, "path": info.get("path") or str(DATA_DIR)})
                 except Exception as exc:  # noqa: BLE001
-                    self._send_json({"ok": False, "error": f"打开数据目录失败：{exc}"}, 400)
+                    self._send_json({"ok": False, "error": f"打开数据目录失败：{secret.redact_text(str(exc))}"}, 400)
             elif path == "/api/maintenance/policy":
                 body = self._read_json()
                 try:
                     self._send_json({"ok": True, "policy": maintenance.save_policy(body)})
                 except Exception as exc:  # noqa: BLE001
-                    self._send_json({"ok": False, "error": f"保存保留策略失败：{exc}"}, 400)
+                    self._send_json({"ok": False, "error": f"保存保留策略失败：{secret.redact_text(str(exc))}"}, 400)
             elif path in ("/api/maintenance/preview", "/api/maintenance/cleanup"):
                 body = self._read_json()
                 raw_targets = body.get("targets")
@@ -704,21 +805,21 @@ class Handler(BaseHTTPRequestHandler):
                         self._send_json({"ok": True, "result": result})
                 except Exception as exc:  # noqa: BLE001
                     label = "生成清理预览失败" if path.endswith("/preview") else "清理失败"
-                    self._send_json({"ok": False, "error": f"{label}：{exc}"}, 400)
+                    self._send_json({"ok": False, "error": f"{label}：{secret.redact_text(str(exc))}"}, 400)
             elif path == "/api/groups":
                 body = self._read_json()
                 try:
                     group = devices.create_group(str(body.get("name") or ""))
                     self._send_json({"ok": True, "group": group})
                 except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             elif path.startswith("/api/groups/") and path.endswith("/rename"):
                 gid = unquote(path[len("/api/groups/"):-len("/rename")]).strip("/")
                 body = self._read_json()
                 try:
                     group = devices.rename_group(gid, str(body.get("name") or ""))
                 except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
                 else:
                     if group is None:
                         self._send_json({"ok": False, "error": "分组不存在"}, 404)
@@ -732,7 +833,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     dev = devices.set_device_group(dev_id, str(body.get("group_id") or ""))
                 except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
                 else:
                     if dev is None:
                         self._send_json({"ok": False, "error": "设备不存在"}, 404)
@@ -744,9 +845,9 @@ class Handler(BaseHTTPRequestHandler):
                     dev = devices.reconnect_device(dev_id)
                     self._send_json({"ok": True, "device": dev})
                 except remote.RemoteError as exc:
-                    self._send_json({"ok": False, "error": str(exc), "kind": exc.kind}, 400)
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc)), "kind": exc.kind}, 400)
                 except Exception as exc:  # noqa: BLE001
-                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             elif path.startswith("/api/devices/") and path.endswith("/disconnect"):
                 dev_id = unquote(path[len("/api/devices/"):-len("/disconnect")]).strip("/")
                 dev = devices.set_disconnected(dev_id, True)
@@ -795,7 +896,7 @@ class Handler(BaseHTTPRequestHandler):
                     info = maintenance.open_backup_dir(fix_id)
                     self._send_json({"ok": True, "path": info.get("path") or ""})
                 except Exception as exc:  # noqa: BLE001
-                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             elif path.startswith("/api/fixes/"):
                 self._api_fix_action(path)
             elif path == "/api/command/stop":
@@ -867,7 +968,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            self._safe_error(500, f"服务器内部错误：{exc}")
+            self._safe_error(500, f"服务器内部错误：{secret.redact_text(str(exc))}")
 
     def _api_config_test(self) -> None:
         from app import llm
@@ -926,9 +1027,9 @@ class Handler(BaseHTTPRequestHandler):
                                      group_id=None if group_id is None else str(group_id))
             self._send_json({"ok": True, "device": dev})
         except remote.RemoteError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"连接失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"连接失败：{secret.redact_text(str(exc))}"}, 400)
 
     def _api_remote_script(self, raw: bool) -> None:
         """下载协助端脚本：raw=True 返回 .ps1（带 BOM）；否则返回 zip 包（含启动 cmd + ps1 + 说明）。"""
@@ -942,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(agent_bundle.build_agent_zip(), "application/zip",
                                  filename="Windows AI助手-协助脚本.zip")
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"协助脚本缺失：{exc}"}, 500)
+            self._send_json({"ok": False, "error": f"协助脚本缺失：{secret.redact_text(str(exc))}"}, 500)
 
     def _api_fix_detail(self, path: str) -> None:
         # GET /api/fixes/<id>：返回方案详情与执行前快照文件清单
@@ -1062,9 +1163,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = notes.export_note(rel) if export else notes.read_note(rel)
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "读取笔记失败：%s" % exc}, 500)
         else:
@@ -1087,9 +1188,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = notes.export_html_note(rel)
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "导出笔记失败：%s" % exc}, 500)
         else:
@@ -1102,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._send_json(notes.search_notes(q, tag, int(limit) if limit else notes.SEARCH_LIMIT))
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "搜索笔记失败：%s" % exc}, 500)
 
@@ -1114,9 +1215,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._send_json(notes.history_list(rel))
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "读取版本历史失败：%s" % exc}, 500)
 
@@ -1129,9 +1230,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._send_json(notes.history_read(rel, vid))
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "读取历史版本失败：%s" % exc}, 500)
 
@@ -1143,9 +1244,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = notes.export_markdown_note(rel)
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "导出 Markdown 失败：%s" % exc}, 500)
         else:
@@ -1193,10 +1294,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "接口不存在"}, 404)
                 return
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
             return
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             return
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
@@ -1211,7 +1312,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             url = quick_tools.normalize_url(body.get("url"))
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             return
         if quick_tools._dry_run() or str(os.environ.get("ITEXE_OPEN_URL_DRY_RUN") or "") in ("1", "true", "yes"):
             self._send_json({"ok": True, "url": url, "dry_run": True})
@@ -1284,9 +1385,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"ok": False, "error": "接口不存在"}, 404)
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         except (ValueError, RuntimeError) as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             self._send_json({"ok": False, "error": "常用工具操作失败：%s" % exc}, 500)
@@ -1335,7 +1436,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = ssh_terminal.read_session(sid, cursor=cursor_n, wait=wait_n)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"读取 SSH 会话失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"读取 SSH 会话失败：{secret.redact_text(str(exc))}"}, 400)
             return
         status = 404 if not data.get("ok") and data.get("closed") else 200
         self._send_json(data, status)
@@ -1345,11 +1446,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             sess = ssh_terminal.open_session(body)
         except (ValueError, FileNotFoundError) as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except RuntimeError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"打开 SSH 会话失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"打开 SSH 会话失败：{secret.redact_text(str(exc))}"}, 400)
         else:
             self._send_json({"ok": True, "session": sess.info()})
 
@@ -1399,7 +1500,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             info = ssh_terminal.transfer_info(tid)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
             return
         self._send_json({"ok": True, "transfer": info})
 
@@ -1413,10 +1514,10 @@ class Handler(BaseHTTPRequestHandler):
             path, fname = ssh_terminal.resolve_transfer_file(tid, name)
             data = path.read_bytes()
         except FileNotFoundError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
             return
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             return
         ctype = mimetypes.guess_type(fname)[0] or "application/octet-stream"
         self._send_bytes(data, ctype, fname)
@@ -1429,7 +1530,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data, fname = ssh_terminal.transfer_archive(tid)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             return
         self._send_bytes(data, "application/zip", fname)
 
@@ -1474,7 +1575,7 @@ class Handler(BaseHTTPRequestHandler):
                     local_paths.append(str(dest))
             except Exception as exc:  # noqa: BLE001
                 shutil.rmtree(stage_dir, ignore_errors=True)
-                self._send_json({"ok": False, "error": str(exc)}, 400)
+                self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
                 return
         if not local_paths:
             self._send_json({"ok": False, "error": "请选择要上传的本地文件"}, 400)
@@ -1482,7 +1583,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             info = ssh_terminal.start_upload(sid, local_paths, remote_dir, staged_cleanup=staged_cleanup)
         except (ValueError, RuntimeError, FileNotFoundError) as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "启动上传失败：%s" % exc}, 400)
         else:
@@ -1498,7 +1599,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             info = ssh_terminal.start_download(sid, remote_path)
         except (ValueError, RuntimeError) as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "启动下载失败：%s" % exc}, 400)
         else:
@@ -1513,7 +1614,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             info = ssh_terminal.cancel_transfer(tid)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": str(exc)}, 404)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 404)
         else:
             self._send_json({"ok": True, "transfer": info})
 
@@ -1526,7 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             info = ssh_terminal.resume_transfer(tid)
         except (ValueError, RuntimeError, FileNotFoundError) as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
             self._send_json({"ok": False, "error": "续传失败：%s" % exc}, 400)
         else:
@@ -1545,9 +1646,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             entry = ssh_terminal.save_connection(body)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"保存连接失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"保存连接失败：{secret.redact_text(str(exc))}"}, 400)
         else:
             self._send_json({"ok": True, "connection": entry, "saved": ssh_terminal.list_connections()})
 
@@ -1574,9 +1675,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ValueError("不支持的分组操作")
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"分组操作失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"分组操作失败：{secret.redact_text(str(exc))}"}, 400)
         else:
             self._send_json({"ok": True, "groups": groups, "saved": ssh_terminal.list_connections()})
 
@@ -1585,7 +1686,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             settings = ssh_terminal.save_settings(body)
         except Exception as exc:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"保存 SSH 设置失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"保存 SSH 设置失败：{secret.redact_text(str(exc))}"}, 400)
         else:
             self._send_json({"ok": True, "settings": settings})
 
@@ -1658,6 +1759,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-transform")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
+        self._send_security_headers()
         self.end_headers()
         self.close_connection = True
 
@@ -1777,11 +1879,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             doc = attachments.document_from_bytes(name, data)
         except attachments.AttachmentError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, 400)
+            self._send_json({"ok": False, "error": secret.redact_text(str(exc))}, 400)
             return
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            self._send_json({"ok": False, "error": f"解析文档失败：{exc}"}, 400)
+            self._send_json({"ok": False, "error": f"解析文档失败：{secret.redact_text(str(exc))}"}, 400)
             return
         self._send_json({"ok": True, "document": doc})
 
@@ -1818,6 +1920,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-transform")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
+        self._send_security_headers()
         self.end_headers()
         self.close_connection = True
 

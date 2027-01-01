@@ -223,6 +223,124 @@ function Test-SignedRequest {
   return $out
 }
 
+# ---- 安全协议 v3：HKDF-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC（与 app/remote_crypto.py 信封格式一致）
+function ConvertTo-HexStr {
+  param([byte[]]$Bytes)
+  if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return '' }
+  return (($Bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+function Get-HexBytes {
+  param([string]$Hex)
+  if (-not $Hex) { return ,(New-Object byte[] 0) }
+  $n = [int]($Hex.Length / 2)
+  $b = New-Object byte[] $n
+  for ($i = 0; $i -lt $n; $i++) { $b[$i] = [Convert]::ToByte($Hex.Substring($i * 2, 2), 16) }
+  return ,$b
+}
+function Get-HmacSha256Bytes {
+  param([byte[]]$Key, [byte[]]$Data)
+  $h = New-Object System.Security.Cryptography.HMACSHA256 -ArgumentList (,$Key)
+  try { return ,($h.ComputeHash($Data)) } finally { $h.Dispose() }
+}
+function Get-V3DerivedKey {
+  param([byte[]]$Ikm, [string]$Info)
+  $salt = [Text.Encoding]::ASCII.GetBytes('itexe-remote-v3')
+  $prk = Get-HmacSha256Bytes -Key $salt -Data $Ikm
+  $ib = [Text.Encoding]::ASCII.GetBytes($Info)
+  $msg = New-Object byte[] ($ib.Length + 1)
+  [Array]::Copy($ib, 0, $msg, 0, $ib.Length)
+  $msg[$ib.Length] = 1
+  return ,(Get-HmacSha256Bytes -Key $prk -Data $msg)
+}
+$script:V3EncKey = $null
+$script:V3MacKey = $null
+try {
+  $ikm = [Text.Encoding]::ASCII.GetBytes($script:ExpectedCode)
+  $script:V3EncKey = Get-V3DerivedKey -Ikm $ikm -Info 'itexe-remote-v3/enc'
+  $script:V3MacKey = Get-V3DerivedKey -Ikm $ikm -Info 'itexe-remote-v3/mac'
+} catch { $script:V3EncKey = $null; $script:V3MacKey = $null }
+function Invoke-HmacCtr {
+  param([byte[]]$Key, [byte[]]$Ek, [byte[]]$Data)
+  if ($null -eq $Data -or $Data.Length -eq 0) { return ,(New-Object byte[] 0) }
+  $out = New-Object byte[] $Data.Length
+  $hm = New-Object System.Security.Cryptography.HMACSHA256 -ArgumentList (,$Key)
+  try {
+    $buf = New-Object byte[] ($Ek.Length + 4)
+    [Array]::Copy($Ek, 0, $buf, 0, $Ek.Length)
+    $pos = 0; $counter = 0
+    while ($pos -lt $Data.Length) {
+      $buf[16] = [byte](($counter -shr 24) -band 255)
+      $buf[17] = [byte](($counter -shr 16) -band 255)
+      $buf[18] = [byte](($counter -shr 8) -band 255)
+      $buf[19] = [byte]($counter -band 255)
+      $ks = $hm.ComputeHash($buf)
+      $take = [Math]::Min(32, $Data.Length - $pos)
+      for ($i = 0; $i -lt $take; $i++) { $out[$pos + $i] = [byte]($Data[$pos + $i] -bxor $ks[$i]) }
+      $pos += $take; $counter++
+    }
+  } finally { $hm.Dispose() }
+  return ,$out
+}
+function Get-V3Tag {
+  param([string]$Domain, [string[]]$Parts)
+  $text = (@($Domain) + $Parts) -join "`n"
+  return ConvertTo-HexStr (Get-HmacSha256Bytes -Key $script:V3MacKey -Data ([Text.Encoding]::UTF8.GetBytes($text)))
+}
+function Test-V3Request {
+  param($Req)
+  $out = @{ ok = $false; error = '请求格式错误'; params = @{}; method = ''; client_id = ''; req_id = ''; v = 3 }
+  try {
+    $out.req_id = [string]$Req.id
+    if ($null -eq $script:V3EncKey -or $null -eq $script:V3MacKey) { $out.error = '请求校验失败'; return $out }
+    $ver = 0
+    try { $ver = [int]$Req.v } catch {}
+    if ($ver -ne 3) { $out.error = '协议版本错误'; return $out }
+    $ts = [int64]0
+    try { $ts = [int64]$Req.ts } catch { $out.error = '请求时间戳无效'; return $out }
+    $nonce = ([string]$Req.nonce).ToLower()
+    $cid = ([string]$Req.client_id).ToLower()
+    $ek = ([string]$Req.ek).ToLower()
+    $box = [string]$Req.box
+    $tag = ([string]$Req.tag).ToLower()
+    if ($nonce -notmatch '^[0-9a-f]{32}$' -or $cid -notmatch '^[0-9a-f]{32}$' -or $ek -notmatch '^[0-9a-f]{32}$') { $out.error = '请求标识格式错误'; return $out }
+    if ($tag -notmatch '^[0-9a-f]{64}$' -or -not $box) { $out.error = '请求签名无效'; return $out }
+    $expected = Get-V3Tag -Domain 'itexe-remote-v3' -Parts @($out.req_id, [string]$ts, $nonce, $cid, $ek, $box)
+    if ($expected -ne $tag) { $out.error = '配对码错误或请求签名无效'; return $out }
+    try { $cipher = [Convert]::FromBase64String($box) } catch { $out.error = '请求参数格式错误'; return $out }
+    $plain = Invoke-HmacCtr -Key $script:V3EncKey -Ek (Get-HexBytes $ek) -Data $cipher
+    $body = $null
+    try { $body = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($plain)) } catch { $body = $null }
+    if ($null -eq $body) { $out.error = '请求参数格式错误'; return $out }
+    $nowEpoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ([Math]::Abs($nowEpoch - $ts) -gt 300) { $out.error = '请求时间戳已过期（请校准双方电脑时间）'; return $out }
+    if ($script:Nonces.ContainsKey($nonce) -and [double]$script:Nonces[$nonce] -gt $nowEpoch) { $out.error = '请求已过期或重复（防重放校验未通过）'; return $out }
+    $script:Nonces[$nonce] = ($nowEpoch + 600)
+    if ($script:Nonces.Count -gt 2000) {
+      foreach ($k in @($script:Nonces.Keys)) { if ([double]$script:Nonces[$k] -le $nowEpoch) { $script:Nonces.Remove($k) } }
+    }
+    $parsedParams = $body.params
+    if ($null -eq $parsedParams) { $parsedParams = [pscustomobject]@{} }
+    $out.params = $parsedParams
+    $out.method = [string]$body.method
+    $out.client_id = $cid
+    $out.ok = $true
+    $out.error = ''
+  } catch { $out.error = '请求校验失败' }
+  return $out
+}
+function New-V3Response {
+  param([string]$ReqId, $Obj)
+  if ($null -eq $script:V3EncKey -or $null -eq $script:V3MacKey) { return $null }
+  $json = ConvertTo-Json -InputObject $Obj -Depth 6 -Compress
+  $ekBytes = New-Object byte[] 16
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($ekBytes)
+  $ekHex = ConvertTo-HexStr $ekBytes
+  $ct = Invoke-HmacCtr -Key $script:V3EncKey -Ek $ekBytes -Data ([Text.Encoding]::UTF8.GetBytes([string]$json))
+  $box = [Convert]::ToBase64String($ct)
+  $tag = Get-V3Tag -Domain 'itexe-remote-v3-resp' -Parts @($ReqId, $ekHex, $box)
+  return @{ v = 3; id = $ReqId; ek = $ekHex; box = $box; tag = $tag }
+}
+
 if ($norm.Length -eq 12) { $codeDisplay = $norm.Substring(0,4) + '-' + $norm.Substring(4,4) + '-' + $norm.Substring(8,4) }
 elseif ($norm.Length -eq 8) { $codeDisplay = $norm.Substring(0,4) + '-' + $norm.Substring(4,4) }
 else { $codeDisplay = $norm }
@@ -289,7 +407,8 @@ $lines.Add('------------------------------------------------------------')
 $lines.Add('  提示：对方连接后只能先做只读检查；任何修改都需要对方在')
 $lines.Add('        界面上点击「批准并执行」后才会在本机执行。')
 $lines.Add('        用完后关闭本窗口或按 Ctrl+C 即可结束协助。')
-$lines.Add('  安全保护：请求采用 HMAC-SHA256 签名 + 时间戳/nonce 防重放；')
+$lines.Add('  安全保护：请求支持 v3 加密传输（HKDF + HMAC-SHA256-CTR + 认证标签）；')
+$lines.Add('            兼容 v2 HMAC-SHA256 签名 + 时间戳/nonce 防重放；')
 $lines.Add('            首次连接默认直接连接，校验配对码签名通过后自动放行。')
 $lines.Add('============================================================')
 $banner = ($lines -join [Environment]::NewLine)
@@ -336,7 +455,12 @@ __BODY__
 
 function Send-Response {
   param($Stream, $Obj)
-  $json = ConvertTo-Json -InputObject $Obj -Depth 6 -Compress
+  $payload = $Obj
+  if ($script:ConnV3) {
+    $envObj = New-V3Response -ReqId ([string]$script:ConnReqId) -Obj $Obj
+    if ($null -ne $envObj) { $payload = $envObj }
+  }
+  $json = ConvertTo-Json -InputObject $payload -Depth 6 -Compress
   $bytes = [Text.Encoding]::UTF8.GetBytes([string]$json + "`n")
   $Stream.Write($bytes, 0, $bytes.Length)
   $Stream.Flush()
@@ -381,6 +505,8 @@ function Start-ChildJob {
 # ---------------------------------------------------------------- 6) 服务循环
 $failCount = 0
 $script:StartedAt = Get-Date
+$script:ConnV3 = $false
+$script:ConnReqId = ''
 Write-Host ''
 Write-Host '等待 Windows AI助手-管理端连接…（保持本窗口开启）' -ForegroundColor DarkGray
 try {
@@ -388,6 +514,8 @@ try {
     if (-not $listener.Pending()) { Start-Sleep -Milliseconds 50; continue }
     $client = $listener.AcceptTcpClient()
     try {
+      $script:ConnV3 = $false
+      $script:ConnReqId = ''
       $client.ReceiveTimeout = 15000
       $client.SendTimeout = 60000
       $stream = $client.GetStream()
@@ -397,8 +525,11 @@ try {
       $req = $null
       try { $req = ConvertFrom-Json $line } catch {}
       if ($null -eq $req) { Send-Response -Stream $stream -Obj @{ ok = $false; error = '请求格式错误' }; continue }
-      $auth = Test-SignedRequest $req
+      $reqVer = 0
+      try { $reqVer = [int]$req.v } catch {}
+      if ($reqVer -eq 3) { $auth = Test-V3Request $req } else { $auth = Test-SignedRequest $req }
       $respId = [string]$auth.req_id
+      if ($auth.ok -and $reqVer -eq 3) { $script:ConnV3 = $true; $script:ConnReqId = $respId }
       if (-not $auth.ok) {
         $failCount++
         Send-Response -Stream $stream -Obj @{ id = $respId; ok = $false; error = [string]$auth.error }

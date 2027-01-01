@@ -208,18 +208,31 @@ def load_json(path: Path, default=None, *, quarantine: bool = False):
         return default
 
 
-def save_json(path: Path, obj, *, compact: bool = False) -> None:
-    """原子写入 JSON（先写临时文件再替换）。compact=True 时输出紧凑格式。"""
+def save_json(path: Path, obj, *, compact: bool = False, sync: bool = True) -> None:
+    """原子写入 JSON（先写线程唯一临时文件，sync=True 时 fsync 后再替换）。compact=True 时输出紧凑格式。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _file_lock:
-        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            if compact:
-                json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
-            else:
-                json.dump(obj, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                if compact:
+                    json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    json.dump(obj, f, ensure_ascii=False, indent=2)
+                f.flush()
+                if sync:
+                    try:
+                        os.fsync(f.fileno())
+                    except OSError:
+                        pass
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 def read_text(path: Path, default: str = "") -> str:

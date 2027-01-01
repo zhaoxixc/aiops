@@ -5,6 +5,8 @@ import base64
 import ctypes
 import re
 import sys
+import threading
+import time
 
 API_KEY_MASK = "********"
 _DPAPI_PREFIX = "dpapi:v1:"
@@ -82,41 +84,113 @@ def mask_key(value: str) -> str:
     return API_KEY_MASK if str(value or "").strip() else ""
 
 
-def redact_text(text: str, extra_secrets: list[str] | None = None) -> str:
-    """脱敏日志/错误/报告文本中的 API Key。"""
-    out = str(text or "")
-    secrets: list[str] = [s for s in (extra_secrets or []) if isinstance(s, str) and len(s) >= 6]
+_SECRET_CACHE_LOCK = threading.Lock()
+_SECRET_CACHE: tuple[float, tuple[str, ...]] | None = None
+_SECRET_CACHE_TTL = 2.0
+
+
+def clear_secret_cache() -> None:
+    """配置变更后清空已知密钥缓存（下次脱敏重新读取配置）。"""
+    global _SECRET_CACHE
+    with _SECRET_CACHE_LOCK:
+        _SECRET_CACHE = None
+
+
+def _known_secrets() -> list[str]:
+    """读取配置中已保存的 API Key 列表（2 秒短缓存 + 配置保存时主动失效）。"""
+    global _SECRET_CACHE
+    now = time.time()
+    with _SECRET_CACHE_LOCK:
+        if _SECRET_CACHE is not None and now - _SECRET_CACHE[0] < _SECRET_CACHE_TTL:
+            return list(_SECRET_CACHE[1])
+    found: list[str] = []
     try:
         from . import state as _state
         cfg = _state.get_config()
         for item in cfg.get("models") or []:
             key = str((item or {}).get("api_key") or "")
             if len(key) >= 6:
-                secrets.append(key)
+                found.append(key)
         key = str((cfg.get("llm") or {}).get("api_key") or "")
         if len(key) >= 6:
-            secrets.append(key)
+            found.append(key)
     except Exception:  # noqa: BLE001
         pass
+    with _SECRET_CACHE_LOCK:
+        _SECRET_CACHE = (now, tuple(sorted(set(found), key=len, reverse=True)))
+    return list(sorted(set(found), key=len, reverse=True))
+
+
+def _redact_with(text: str, known: list[str], extra: list[str] | None = None) -> str:
+    out = str(text or "")
+    secrets = [s for s in (extra or []) if isinstance(s, str) and len(s) >= 6]
+    secrets.extend(known or [])
     for secret in sorted(set(secrets), key=len, reverse=True):
         out = out.replace(secret, "***")
     out = re.sub(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s\"']+", r"\1***", out)
     out = re.sub(r"\bsk-[A-Za-z0-9_\-]{6,}\b", "sk-***", out)
+    # JSON / key=value 形态的敏感字段（保留字段名，只遮盖值）
+    out = re.sub(
+        r"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|pwd|token)\s*[\"']?\s*[:=]\s*[\"']?)([^\s\"',;&]+)",
+        r"\1***", out)
+    # 本地服务会话令牌、请求头与 URL 查询参数
+    out = re.sub(r"(?i)(x-itexe-token\s*[:=]\s*)[^\s\"']+", r"\1***", out)
+    out = re.sub(r"(?i)(itexe_web_session=)[^;\s\"']+", r"\1***", out)
+    out = re.sub(r"(?i)([?&](?:token|api_key|apikey|access_token|key)=)[^&#\s\"']+", r"\1***", out)
     return out
+
+
+def redact_text(text: str, extra_secrets: list[str] | None = None) -> str:
+    """脱敏日志/错误/报告/操作记录文本中的 API Key、令牌、口令等敏感信息。"""
+    return _redact_with(text, _known_secrets(), extra_secrets)
+
+
+_SECRET_KEYS = ("api_key", "apikey", "api-key", "authorization", "token", "access_token",
+                "refresh_token", "client_secret", "password", "passwd", "secret")
+
+
+def _redact_record_with(record: dict, known: list[str], skip_keys: tuple[str, ...]) -> dict:
+    out = {}
+    for key, value in (record or {}).items():
+        name = str(key)
+        if name.lower() in _SECRET_KEYS:
+            text = str(value or "")
+            out[key] = mask_key(text) if text else ""
+        elif name in skip_keys:
+            out[key] = value
+        elif isinstance(value, dict):
+            out[key] = _redact_record_with(value, known, ())
+        elif isinstance(value, list):
+            out[key] = [_redact_record_with(v, known, ()) if isinstance(v, dict)
+                        else (_redact_with(v, known) if isinstance(v, str) else v) for v in value]
+        elif isinstance(value, str):
+            out[key] = _redact_with(value, known)
+        else:
+            out[key] = value
+    return out
+
+
+def redact_record(record: dict, *, skip_keys: tuple[str, ...] = ("time", "event")) -> dict:
+    """对日志/审计记录做递归脱敏：敏感字段名直接掩码，其余字符串做文本脱敏。"""
+    return _redact_record_with(record, _known_secrets(), skip_keys)
+
+
+def _redact_obj_with(value, known: list[str]):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if str(k).lower() in _SECRET_KEYS:
+                out[k] = mask_key(str(v or ""))
+            else:
+                out[k] = _redact_obj_with(v, known)
+        return out
+    if isinstance(value, list):
+        return [_redact_obj_with(v, known) for v in value]
+    if isinstance(value, str):
+        return _redact_with(value, known)
+    return value
 
 
 def redact_obj(value):
     """递归脱敏对象中的密钥字段，用于导出/诊断。"""
-    if isinstance(value, dict):
-        out = {}
-        for k, v in value.items():
-            if str(k).lower() in ("api_key", "apikey", "authorization"):
-                out[k] = mask_key(str(v or ""))
-            else:
-                out[k] = redact_obj(v)
-        return out
-    if isinstance(value, list):
-        return [redact_obj(v) for v in value]
-    if isinstance(value, str):
-        return redact_text(value)
-    return value
+    return _redact_obj_with(value, _known_secrets())
