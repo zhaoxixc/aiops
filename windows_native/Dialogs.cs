@@ -473,7 +473,8 @@ namespace WindowsAIAssistant.Native
             var policy = J.Map(maint, "policy");
             using (var dlg = SurfaceDialog("数据备份与还原", 760, 560, 420))
             {
-                var layout = Stack(24, 6, 62, 6, -100, 8, 34, 6, 40, 6, 22, 6, 40);
+                // v3.0.58 修复：行高与控件对应——描述 24 / 列表拉伸 -100 / 说明 40 / 自动备份行 34 / 结果 22 / 操作按钮 40，避免底部按钮被压缩裁切
+                var layout = Stack(24, 6, -100, 6, 40, 8, 34, 6, 22, 6, 40);
                 var hero = DialogHero("备", "数据备份与还原", "对 data 目录做 ZIP 备份（清单 + 逐文件 SHA256）；还原前自动创建安全备份，还原后重建数据库索引并校验审计链");
                 Place(layout, 0, hero);
                 var listBox = new ListBox

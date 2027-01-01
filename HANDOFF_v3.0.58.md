@@ -138,3 +138,13 @@
 - 新增 `tests/v3058_optimize_test.py` 全部通过（62 项检查）；`security_test.py`、`data_reliability_test.py`、`performance_test.py`、`round2_test.py`、`remote_test.py`、`design_system_test.py`、`tools_test.py`、`features5_test.py`、`ssh_terminal_test.py`、`desktop_test.py`、`v3038_test.py` ~ `v3058_test.py`、`v3051_test.py`、`v3058_test.py` 全部通过。
 - 原生回归：`tests/native_regression.py dialogs`（含 `PASS 视觉回归探针（v3.0.58）`）与 `functional` 全部通过；`tools/visual_regression.py compare` 5 张基线截图全部一致。
 - 已重新构建 Tk 单文件 exe（管理端 16,597,078 字节 / 客户端 15,002,250 字节）、原生管理端、WebView2 管理端与快速启动版，重新生成 `dist\Windows AI助手-Setup-3.0.58.exe`（28,944,274 字节）、`dist\Windows AI助手-v1.48-免安装版.zip`（31,292,126 字节）、`dist\Windows AI助手-v1.48-快速启动版.zip`（47,035,441 字节），并刷新 `dist\SHA256SUMS.txt`、`dist\release_manifest.json`（6 个产物）；版本号保持原生 v3.0.58 / 桌面版 v1.48。
+
+---
+
+## 数据备份与还原弹窗底部按钮裁切修复（v3.0.58 未升版本）
+
+- 现象：原生管理端「数据备份与还原」弹窗底部按钮（刷新 / 立即备份 / 还原所选 / 关闭）只显示上半部分，下方留出约 46px 空白，中部出现大块空白。
+- 根因：`windows_native/Dialogs.cs` 中 `OpenDataBackups` 的 `Stack(24, 6, 62, 6, -100, 8, 34, 6, 40, 6, 22, 6, 40)` 行高与控件错位（说明标签占 -100 拉伸行、操作按钮占 22px 行、末尾多出未使用 40px 行）。
+- 修复：改为 `Stack(24, 6, -100, 6, 40, 8, 34, 6, 22, 6, 40)`，备份列表拉伸、说明 40px 两行、自动备份行 34px、结果 22px、操作按钮 40px（按钮高 36 完整显示，底部留白 16px）。
+- 回归：`RegressionDialogs.cs` 新增数据备份弹窗端到端断言（按钮高度 34~40 / 不越界 / 父容器不裁切 / 同一行 / 底部留白 ≤ 24 / 列表高度 ≥ 160），输出 `data-backups.png`；`tests/visual_baselines/` 新增 `data-backups.png`（6 张基线），`tools/visual_regression.py compare` 6 张全部通过；`tests/v3058_optimize_test.py` 更新为 63 项通过；`dialogs` / `functional` 原生回归通过。
+- 产物：重建原生管理端与 `dist\Windows AI助手-Setup-3.0.58.exe`（28,944,270 字节），刷新 `dist\SHA256SUMS.txt` 与 `dist\release_manifest.json`；版本号保持原生 v3.0.58 / 桌面版 v1.48。

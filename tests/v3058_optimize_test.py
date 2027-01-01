@@ -309,6 +309,14 @@ def test_ui_anchors():
         "Observe(RefreshFixes(false)); Observe(RefreshDevices(false));",
     ))
     check("原生 Dialog.cs：维护弹窗数据备份入口 / 备份弹窗（列表 / 立即备份 / 校验还原确认 / 自动备份）/ 审计锚点 / 允许回退 v2 开关", not nat_missing, str(nat_missing))
+    nat_backup_missing = missing(dialogs, (
+        "var layout = Stack(24, 6, -100, 6, 40, 8, 34, 6, 22, 6, 40);",
+    )) + missing(reg, (
+        "数据备份与还原弹窗（v3.0.58）", "数据备份与还原底部按钮被裁切",
+        'RequireDialogButtonBottomGap(f, 24, "数据备份与还原弹窗")',
+        "backupList.Height >= 160",
+    ))
+    check("原生数据备份与还原弹窗布局修复：列表拉伸 / 底部按钮 40px 行高完整显示 + 回归断言（按钮高度 / 越界 / 父容器裁切 / 底部留白）", not nat_backup_missing, str(nat_backup_missing))
     nat_ops_missing = missing(operations, (
         "DeviceTransportText", "加密 v4", "加密 v3", "未加密 v2", "DeviceTransportText(d)",
         "NotifyFixTransitions", "NotifyTray", "ShowBalloonTip(4000",
@@ -446,7 +454,7 @@ def test_visual_regression():
 
         # 仓库基线目录：真实原生回归截图（dialogs 模式输出）
         baselines = ROOT / "tests" / "visual_baselines"
-        needed = ("maintenance.png", "audit.png", "settings.png",
+        needed = ("maintenance.png", "audit.png", "settings.png", "data-backups.png",
                   "visual-scale/maintenance-125.png", "visual-scale/maintenance-150.png")
         absent = [n for n in needed if not (baselines / n).is_file()]
         sizes = {}

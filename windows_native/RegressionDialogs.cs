@@ -1589,6 +1589,42 @@ namespace WindowsAIAssistant.Native
             FindDialogButton(maintFlow, "关闭").PerformClick();
             await Until(() => !Application.OpenForms.Cast<Form>().Any(f => f.Text == "运行数据维护" && f.Visible), 3000);
             log("PASS 运行数据维护按钮功能（v3.0.51）：保存保留策略生效并提示、远程审计… 打开审计日志弹窗、清理临时文件完成「预览 → 确认 → 清理完成」并删除 data/tmp 文件");
+            // v3.0.58 修复：数据备份与还原弹窗——列表拉伸，底部操作按钮完整显示（此前行高与控件错位，按钮被压缩在 22px 行内裁切）
+            OpenMaintenance();
+            Form maintBackup = await WaitDialog("运行数据维护");
+            await Task.Delay(250);
+            Task backupsClose = ClosePopup("数据备份与还原", "关闭", Path.Combine(directory, "data-backups.png"), delegate(Form f)
+            {
+                RequireThemed(f);
+                ListBox backupList = Descendants(f).OfType<ListBox>().SingleOrDefault(l => l.AccessibleName == "数据备份列表");
+                Require(backupList != null && backupList.Visible, "数据备份与还原弹窗缺少数据备份列表");
+                Require(Descendants(f).OfType<ToggleCheckBox>().Any(t => t.AccessibleName == "启用自动备份"), "数据备份与还原弹窗缺少启用自动备份开关");
+                Require(Descendants(f).OfType<TextBox>().Any(t => t.AccessibleName == "自动备份间隔（小时）"), "数据备份与还原弹窗缺少自动备份间隔输入框");
+                FindDialogButton(f, "保存自动备份设置");
+                Button refreshB = FindDialogButton(f, "刷新"), backupB = FindDialogButton(f, "立即备份"),
+                    restoreB = FindDialogButton(f, "还原所选"), closeB = FindDialogButton(f, "关闭");
+                Button[] actionButtons = new Button[] { refreshB, backupB, restoreB, closeB };
+                foreach (Button b in actionButtons)
+                {
+                    Rectangle r = new Rectangle(f.PointToClient(b.PointToScreen(Point.Empty)), b.Size);
+                    Require(b.Visible && b.Height >= 34 && b.Height <= 40, "数据备份与还原底部按钮高度异常: " + b.Text + " h=" + b.Height);
+                    Require(r.Left >= -2 && r.Right <= f.ClientSize.Width + 2 && r.Bottom <= f.ClientSize.Height,
+                        "数据备份与还原底部按钮被裁切: " + b.Text + " bounds=" + r + " client=" + f.ClientSize);
+                    Require(b.Parent != null && b.Parent.Height >= b.Height && b.Parent.ClientSize.Height >= b.Height,
+                        "数据备份与还原底部按钮父容器高度不足: " + b.Text + " parentH=" + (b.Parent == null ? -1 : b.Parent.Height) + " btnH=" + b.Height);
+                }
+                Require(actionButtons.Select(b => f.PointToClient(b.PointToScreen(new Point(0, b.Height))).Y).Distinct().Count() == 1,
+                    "数据备份与还原底部按钮未处于同一行");
+                RequireDialogButtonBottomGap(f, 24, "数据备份与还原弹窗");
+                Require(backupList.Height >= 160, "数据备份与还原列表区域未随窗口拉伸: h=" + backupList.Height);
+            });
+            FindDialogButton(maintBackup, "数据备份…").PerformClick();
+            await backupsClose;
+            await Until(() => !Application.OpenForms.Cast<Form>().Any(f => f.Text == "数据备份与还原" && f.Visible), 3000);
+            Require(maintBackup.Visible, "打开数据备份后数据维护弹窗应保持打开");
+            FindDialogButton(maintBackup, "关闭").PerformClick();
+            await Until(() => !Application.OpenForms.Cast<Form>().Any(f => f.Text == "运行数据维护" && f.Visible), 3000);
+            log("PASS 数据备份与还原弹窗（v3.0.58）：列表区域拉伸、备份列表 / 启用自动备份 / 间隔输入 / 保存自动备份设置 / 刷新 / 立即备份 / 还原所选 / 关闭按钮完整显示，底部按钮不越界不被父容器裁切");
             await ExerciseDialog("远程审计日志", () => OpenAuditLog(), "关闭", Path.Combine(directory, "audit.png"), delegate(Form f)
             {
                 RequireThemed(f);
